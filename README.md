@@ -15,27 +15,31 @@ docker run -d \
   -p 8000:8000 \
   -v $(pwd)/data:/data \
   --name smsviewer \
-  ghcr.io/cmacnichol/smsviewer:latest
+  ghcr.io/cmacnichol/smswebviewer:latest
 ```
+
+This runs the web app only. You can upload backups and use **Sync Now**, but **scheduled syncs will not run**, whatever schedule you choose in Settings. They need a second container, the worker, which the Docker Compose setup below includes. To use **Sync Now**, also pass your Google credentials with `-e` (see [Environment Variables](#environment-variables)).
 
 ### Docker Compose
 
-Create a `docker-compose.yml` file:
+This runs the web app and the worker that carries out scheduled syncs. Create a `docker-compose.yml` file:
 ```yaml
 services:
   smsviewer:
-    image: ghcr.io/cmacnichol/smsviewer:latest
+    image: ghcr.io/cmacnichol/smswebviewer:latest
     ports:
       - "8000:8000"
     volumes:
       - ./data:/data
-    environment:
-      # You can optionally configure these variables here instead of an .env file
-      - DATABASE_URL=sqlite+aiosqlite:////data/smsviewer.db
-      - APP_HOST=0.0.0.0
-      - APP_PORT=8000
-      - OAUTH_REDIRECT_URI=http://localhost:8000/api/auth/callback
-      - DEFAULT_COUNTRY_CODE=US
+    # The worker below reuses these settings. ${...} values can also come from an .env file.
+    environment: &settings
+      DATABASE_URL: sqlite+aiosqlite:////data/smsviewer.db
+      APP_HOST: 0.0.0.0
+      APP_PORT: 8000
+      GCP_CLIENT_ID: ${GCP_CLIENT_ID:-}
+      GCP_CLIENT_SECRET: ${GCP_CLIENT_SECRET:-}
+      OAUTH_REDIRECT_URI: http://localhost:8000/api/auth/callback
+      DEFAULT_COUNTRY_CODE: ${DEFAULT_COUNTRY_CODE:-US}
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import httpx; httpx.get('http://localhost:8000/health').raise_for_status()\""]
       interval: 30s
@@ -43,12 +47,33 @@ services:
       retries: 3
       start_period: 15s
     restart: unless-stopped
+
+  # Runs the sync schedules chosen in Settings. Run only one of these.
+  worker:
+    image: ghcr.io/cmacnichol/smswebviewer:latest
+    command: ["runuser", "-u", "appuser", "--", "python", "-m", "app.worker"]
+    # Wait for the web app to create the database
+    depends_on:
+      smsviewer:
+        condition: service_healthy
+    volumes:
+      - ./data:/data
+    environment:
+      <<: *settings
+      TZ: ${TZ:-UTC} # Time zone for schedules, such as Europe/London
+    healthcheck:
+      test: ["CMD-SHELL", "find /tmp/worker_heartbeat -mmin -2 | grep -q . || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
 ```
-Then run `docker-compose up -d`.
+Then run `docker-compose up -d`. The worker starts once the web app is healthy, which can take up to a minute.
 
 ## Features
 
-- **Automated Sync Pipeline** - In-process scheduler automatically pulls the latest XML backups directly from your Google Drive. Schedule it daily, hourly, or run it manually.
+- **Automated Sync Pipeline** - A background worker automatically pulls the latest XML backups directly from your Google Drive. Schedule it daily, hourly, or run it manually. Schedules need the worker container, which the Docker Compose and Swarm setups include.
 - **Dynamic OAuth Integration** - Securely connect your Google account via a standard OAuth2 flow right from the UI.
 - **Fast, Deduplicated Ingestion** - Uses a normalized SQLite database to deduplicate messages and calls based on content hashes. Works seamlessly with multi-GB backups.
 - **Global Full-Text Search** - Instantly search for keywords across all your contacts and conversations simultaneously. Clicking any search result instantly jumps you directly to its original context in the chat thread.
@@ -102,7 +127,7 @@ Because this is a self-hosted application, you need to create your own Google OA
 
 ## Environment Variables
 
-You can configure the application by passing environment variables either via an `.env` file or by specifying them directly in your `docker-compose.yml` under the `environment:` section.
+You can configure the application by passing environment variables either via an `.env` file or by specifying them directly in your `docker-compose.yml` under the `environment:` section. Docker Compose only passes on the `.env` values that your `docker-compose.yml` refers to, such as `${GCP_CLIENT_ID:-}`.
 
 ### Google Drive Sync (Required for Syncing)
 - `GCP_CLIENT_ID` - Your Google Cloud Client ID (e.g. `*.apps.googleusercontent.com`).
@@ -113,7 +138,8 @@ You can configure the application by passing environment variables either via an
 - `APP_HOST` - The host IP the web server binds to (default: `0.0.0.0`).
 - `APP_PORT` - The internal port the web server listens on (default: `8000`).
 - `OAUTH_REDIRECT_URI` - The callback URI for Google OAuth. Must exactly match your GCP setting (default: `http://localhost:8000/api/auth/callback`).
-- `DEFAULT_COUNTRY_CODE` - The two-letter ISO country code used for normalizing phone numbers (default: `US`).
+- `DEFAULT_COUNTRY_CODE` - The two-letter ISO country code used for normalizing phone numbers (default: `US`). Set it before your first import, and give the web app and the worker the same value. If the value differs or changes later, messages you already have can be stored a second time under a different number.
+- `TZ` - The time zone for sync schedules, such as `Europe/London` or `America/New_York` (default: `UTC`). Set it on the worker. With the default, "Daily at 2 AM" means 2 AM UTC.
 - `AUTH_MODE` - Set to `BASIC` to enable password-based user authentication, or `NONE` to disable auth (default: `NONE`).
 - `SECRET_KEY` - Used for signing JWTs when authentication is enabled. Make sure to change this in production!
 
@@ -124,7 +150,7 @@ The easiest way to run SMS Web Viewer locally is using Docker Compose.
 ```bash
 docker-compose up -d --build
 ```
-The application will be available at `http://localhost:8000`. By default, it uses a local SQLite database stored in `./data/smsviewer.db`.
+This starts the web app and the worker that runs scheduled syncs. The application will be available at `http://localhost:8000`. By default, it uses a local SQLite database stored in `./data/smsviewer.db`.
 
 ## Installation (Docker Swarm / Production)
 
@@ -151,7 +177,10 @@ A `docker-stack.yml` is provided in the repository.
    ```
 
 3. **Deploy the Stack**:
+   `docker stack deploy` doesn't read an `.env` file, so set your country and time zone in the shell first. The web app and the worker both get the same country.
    ```bash
+   export DEFAULT_COUNTRY_CODE=US
+   export TZ=UTC
    docker stack deploy -c docker-stack.yml smsviewer
    ```
 
