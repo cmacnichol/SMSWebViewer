@@ -45,33 +45,45 @@ async def init_db() -> None:
         tables = await conn.run_sync(get_tables)
         
     has_legacy = "app_config" in tables
-    has_alembic = "alembic_version" in tables
+    from app.core.db_migration import (
+        BASELINE_REVISION,
+        bootstrap_legacy_schema,
+        recorded_revision,
+        repair_missing_columns,
+    )
+    async with engine.connect() as conn:
+        revision = await recorded_revision(conn)
     
-    if has_legacy and not has_alembic:
+    # Earlier versions could mark a database as up to date although it has no users table
+    if has_legacy and (revision is None or "users" not in tables):
         logger.info("Legacy pre-Alembic database detected. Bootstrapping schema to baseline...")
-        from app.core.db_migration import bootstrap_legacy_schema
         async with engine.begin() as conn:
             await bootstrap_legacy_schema(conn)
             
+    if has_legacy and revision is None:
         logger.info("Stamping database with Alembic baseline...")
         proc = await asyncio.create_subprocess_exec(
-            "alembic", "stamp", "head",
+            "alembic", "stamp", BASELINE_REVISION,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE
         )
         stdout, stderr = await proc.communicate()
         if proc.returncode != 0:
             raise Exception(f"Alembic stamp failed: STDERR: {stderr.decode()} STDOUT: {stdout.decode()}")
-    else:
-        logger.info("Running database migrations via Alembic...")
-        proc = await asyncio.create_subprocess_exec(
-            "alembic", "upgrade", "head",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE
-        )
-        stdout, stderr = await proc.communicate()
-        if proc.returncode != 0:
-            raise Exception(f"Alembic upgrade failed: {stderr.decode()}")
+
+    if has_legacy:
+        async with engine.begin() as conn:
+            await repair_missing_columns(conn)
+
+    logger.info("Running database migrations via Alembic...")
+    proc = await asyncio.create_subprocess_exec(
+        "alembic", "upgrade", "head",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE
+    )
+    stdout, stderr = await proc.communicate()
+    if proc.returncode != 0:
+        raise Exception(f"Alembic upgrade failed: {stderr.decode()}")
         
     logger.info(f"Alembic migrations completed successfully. Output: {stdout.decode()}")
     
