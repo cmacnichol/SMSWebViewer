@@ -158,6 +158,12 @@
         outline-offset: -2px;
       }
 
+      /* The accent outline is invisible on the accent-coloured selected row */
+      #contact-list .list-group-item.active:focus-visible {
+        outline-color: white;
+        outline-offset: -4px;
+      }
+
       .contact-name {
         font-weight: 500;
         font-size: 0.9rem;

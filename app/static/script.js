@@ -167,6 +167,13 @@ window.loadGlobalResult = async function(normalized_address, targetMsgId = null)
 
 // ---- Messages Tab Rendering ----
 function renderContacts(contacts) {
+    // Rebuilding the list drops keyboard focus, so remember which contact had it
+    const focusedAddress = contactList.contains(document.activeElement)
+        ? document.activeElement.dataset.address
+        : undefined;
+
+    let rowToFocus = null;
+
     contactList.innerHTML = '';
     if (contacts.length === 0) {
         contactList.innerHTML = `
@@ -182,6 +189,7 @@ function renderContacts(contacts) {
         if (currentContact === c.normalized_address) li.classList.add('active');
         li.setAttribute('role', 'button');
         li.setAttribute('tabindex', '0');
+        li.dataset.address = c.normalized_address;
         li.innerHTML = `
             <div>
                 <div class="contact-name">${escapeHtml(c.display_name || 'Unknown')}</div>
@@ -196,7 +204,13 @@ function renderContacts(contacts) {
             }
         });
         contactList.appendChild(li);
+        if (focusedAddress !== undefined && c.normalized_address === focusedAddress) {
+            rowToFocus = li;
+        }
     });
+
+    // Focus only once the list is complete, or the scroll position jumps
+    if (rowToFocus) rowToFocus.focus({ preventScroll: true });
 }
 
 function renderMessages(messages, append = false, forceChunkSize = null) {
@@ -1245,12 +1259,16 @@ async function loadUsers() {
         for (const u of users) {
             const tr = document.createElement('tr');
             tr.innerHTML = `
-                <td>${u.username}</td>
-                <td><span class="badge ${u.role === 'admin' ? 'bg-danger' : 'bg-primary'}">${u.role}</span></td>
+                <td class="user-name"></td>
+                <td><span class="user-role badge ${u.role === 'admin' ? 'bg-danger' : 'bg-primary'}"></span></td>
                 <td class="text-end">
-                    <button class="btn btn-sm btn-outline-danger btn-delete-user" data-id="${u.id}" aria-label="Delete user ${escapeHtml(u.username)}" title="Delete user"><i class="fas fa-trash" aria-hidden="true"></i></button>
+                    <button class="btn btn-sm btn-outline-danger btn-delete-user" data-id="${u.id}" title="Delete user"><i class="fas fa-trash" aria-hidden="true"></i></button>
                 </td>
             `;
+            // Set as text, not HTML: usernames can come from an external login provider
+            tr.querySelector('.user-name').textContent = u.username;
+            tr.querySelector('.user-role').textContent = u.role;
+            tr.querySelector('.btn-delete-user').setAttribute('aria-label', `Delete user ${u.username}`);
             tbody.appendChild(tr);
         }
         
