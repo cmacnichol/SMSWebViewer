@@ -23,4 +23,4 @@
 
 ## 5. Deployment & Verification
 - **CRITICAL RULE:** Any build MUST be verified with local Docker before it can be pushed to GitHub. 
-- You must run `docker-compose up -d --build` locally and verify the application launches successfully and the frontend is responsive before executing a `git push`. Since GitHub Actions automatically builds and publishes the Docker Hub image upon pushing to `master`, a broken commit will result in a broken public release.
+- You must run `docker-compose up -d --build` locally and verify the application launches successfully and the frontend is responsive before executing a `git push`. GitHub Actions builds and publishes the public Docker image when a version tag (`v*.*.*`) is pushed, not on pushes to `master`, so a tag on a broken commit will result in a broken public release.
