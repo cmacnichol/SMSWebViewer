@@ -1,0 +1,17 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Entirely made up: invented people and 555-01xx numbers. Never paste real calls here. -->
+<calls count="9" backup_set="00000000-0000-4000-8000-000000000001" backup_date="1711000000000" type="full">
+
+  <!-- Ben: one of every call type (1 incoming, 2 outgoing, 3 missed, 4 voicemail, 5 rejected, 6 blocked, 7 answered elsewhere) -->
+  <call number="+14155550102" duration="125" date="1710504000000" type="1" presentation="1" subscription_id="1" readable_date="Mar 15, 2024 12:00:00 PM" contact_name="Ben Sample" />
+  <call number="(415) 555-0102" duration="60" date="1710504600000" type="2" presentation="1" subscription_id="1" readable_date="Mar 15, 2024 12:10:00 PM" contact_name="Ben Sample" />
+  <call number="+14155550102" duration="0" date="1710505200000" type="3" presentation="1" subscription_id="1" readable_date="Mar 15, 2024 12:20:00 PM" contact_name="Ben Sample" />
+  <call number="+14155550102" duration="30" date="1710505800000" type="4" presentation="1" subscription_id="1" readable_date="Mar 15, 2024 12:30:00 PM" contact_name="Ben Sample" />
+  <call number="+14155550102" duration="0" date="1710506400000" type="5" presentation="1" subscription_id="1" readable_date="Mar 15, 2024 12:40:00 PM" contact_name="Ben Sample" />
+  <call number="+14155550102" duration="0" date="1710507000000" type="6" presentation="1" subscription_id="1" readable_date="Mar 15, 2024 12:50:00 PM" contact_name="Ben Sample" />
+  <call number="+14155550102" duration="0" date="1710507600000" type="7" presentation="1" subscription_id="1" readable_date="Mar 15, 2024 1:00:00 PM" contact_name="Ben Sample" />
+
+  <!-- Cleo: calls but no texts -->
+  <call number="+14155550199" duration="45" date="1710590400000" type="1" presentation="1" subscription_id="1" readable_date="Mar 16, 2024 12:00:00 PM" contact_name="Cleo Callonly" />
+  <call number="+14155550199" duration="15" date="1710591000000" type="2" presentation="1" subscription_id="1" readable_date="Mar 16, 2024 12:10:00 PM" contact_name="Cleo Callonly" />
+</calls>
