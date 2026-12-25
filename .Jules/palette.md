@@ -10,3 +10,6 @@
 ## 2026-07-26 - Dynamic List Item Accessibility
 **Learning:** When generating interactive list items or cards dynamically via JavaScript (like the contact list or search results), they lack keyboard accessibility by default. It is not enough to just add a click handler.
 **Action:** Always add `role="button"` (or appropriate role) and `tabindex="0"` when creating interactive non-button/link elements. Also ensure you add a `keydown` listener to handle 'Enter' or 'Space' and provide a clear `:focus-visible` style so keyboard users know which element has focus.
+## 2024-05-27 - Icon-only async action buttons
+**Learning:** Icon-only buttons within dynamic lists (like user deletion) were missing both ARIA labels for screen readers and async loading states, which causes confusion and risks double-clicks.
+**Action:** Always add `aria-label` and `title` to icon-only buttons, set `aria-hidden="true"` on the icon itself, and ensure click handlers immediately disable the button and swap the icon to a spinner during network requests.
