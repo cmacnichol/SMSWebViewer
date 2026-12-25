@@ -1,0 +1,177 @@
+"""Runs the real app against a temporary database, with an admin, a regular user and a made-up backup.
+
+The app reads its settings and connects its database when it is first imported, so the settings
+are put in place here, while pytest loads this file and before any test can import the app.
+
+Tests must never touch real data, so `DATABASE_URL` and every other app setting in the developer's
+environment is ignored, and `.env` is never read. Set `TEST_DATABASE_URL` to use PostgreSQL.
+"""
+
+import asyncio
+import contextlib
+import os
+import sys
+import sysconfig
+import tempfile
+import uuid
+from pathlib import Path
+
+import asyncpg
+import httpx
+import pytest
+from sqlalchemy.engine import make_url
+
+from app.core.config import Settings  # importing this reads no settings yet
+
+REPO = Path(__file__).resolve().parent.parent
+_sandbox = tempfile.TemporaryDirectory(prefix="smsviewer-tests-", ignore_cleanup_errors=True)
+SANDBOX = Path(_sandbox.name).resolve()
+
+REAL_DATA = [os.path.normcase(os.path.abspath(path)) for path in (REPO / ".env", REPO / "data", "/data/smsviewer.db")]
+
+
+def _refuse_real_data(event, args):
+    """Python calls this before it opens any file or SQLite database."""
+    if event in ("open", "sqlite3.connect") and isinstance(args[0], (str, os.PathLike)):
+        path = os.path.normcase(os.path.abspath(args[0]))
+        if any(path == real or path.startswith(real + os.sep) for real in REAL_DATA):
+            raise RuntimeError(f"The tests must not use real data: {path}")
+
+
+sys.addaudithook(_refuse_real_data)
+
+# A new database is created on the given server and dropped afterwards, so nothing already there is touched
+POSTGRES_SERVER = make_url(os.environ["TEST_DATABASE_URL"]) if os.environ.get("TEST_DATABASE_URL") else None
+TEST_DATABASE_NAME = f"smsviewer_test_{uuid.uuid4().hex}"
+
+if POSTGRES_SERVER is None:
+    DATABASE_URL = f"sqlite+aiosqlite:///{(SANDBOX / TEST_DATABASE_NAME).as_posix()}.db"
+elif POSTGRES_SERVER.drivername == "postgresql+asyncpg":
+    DATABASE_URL = POSTGRES_SERVER.set(database=TEST_DATABASE_NAME).render_as_string(hide_password=False)
+else:
+    raise pytest.UsageError("TEST_DATABASE_URL must start with postgresql+asyncpg://")
+
+for name in Settings.model_fields:
+    os.environ.pop(name, None)
+os.environ.update(
+    DATABASE_URL=DATABASE_URL,
+    AUTH_MODE="BASIC",
+    SECRET_KEY="a-made-up-key-that-only-the-tests-use",
+    GCP_CLIENT_ID="",
+    GCP_CLIENT_SECRET="",
+    NO_PROXY="127.0.0.1",
+    # The app runs the `alembic` command, which must be found without activating the virtual
+    # environment, and must find its config although the tests run outside the repo
+    PATH=sysconfig.get_path("scripts") + os.pathsep + os.environ["PATH"],
+    ALEMBIC_CONFIG=str(REPO / "alembic.ini"),
+)
+
+# The app, and the MCP library it uses, look for `.env` in the working directory when imported
+with contextlib.chdir(SANDBOX):
+    from app.core import security
+    from app.core.database import engine
+    from app.core.db_migration import run_multi_tenant_migration
+    from app.main import app
+    from app.models import Base
+
+    from tests.support import LiveApp, checked, import_backup, log_in
+
+REGULAR_USERNAME = "robin"
+REGULAR_PASSWORD = "made-up-password"
+
+
+def pytest_report_header():
+    return f"database: {'PostgreSQL' if POSTGRES_SERVER else 'SQLite'}"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _work_outside_the_repo():
+    """Keep `.env` out of reach for the whole run, including for the `alembic` command."""
+    with contextlib.chdir(SANDBOX):
+        yield
+
+
+@contextlib.contextmanager
+def _temporary_postgres_database():
+    async def execute(sql):
+        server = POSTGRES_SERVER.set(drivername="postgresql").render_as_string(hide_password=False)
+        connection = await asyncpg.connect(server)
+        try:
+            await connection.execute(sql)
+        finally:
+            await connection.close()
+
+    asyncio.run(execute(f"CREATE DATABASE {TEST_DATABASE_NAME}"))
+    try:
+        yield
+    finally:
+        asyncio.run(execute(f"DROP DATABASE {TEST_DATABASE_NAME} WITH (FORCE)"))
+
+
+def _path_in_sandbox(path):
+    """Stands in for `Path` where the app writes to /tmp, a folder Windows doesn't have."""
+    path = Path(path)
+    return SANDBOX / path.relative_to("/tmp") if path.is_relative_to("/tmp") else path
+
+
+@pytest.fixture(scope="session")
+def live_app(_work_outside_the_repo):
+    """The running app, started once per test run, including its real database migrations."""
+    security.pwd_context.update(bcrypt__rounds=4)  # the slow default protects real passwords only
+    database = _temporary_postgres_database() if POSTGRES_SERVER else contextlib.nullcontext()
+    with database, pytest.MonkeyPatch.context() as patch:
+        patch.setattr("app.api.routes.Path", _path_in_sandbox)
+        patch.setattr("app.services.gdrive.Path", _path_in_sandbox)
+        with LiveApp(app, on_stop=engine.dispose) as running:
+            yield running
+
+
+async def _reset_database():
+    async with engine.begin() as connection:
+        for table in reversed(Base.metadata.sorted_tables):
+            await connection.execute(table.delete())
+        await run_multi_tenant_migration(connection)  # creates the default admin, as a new install does
+
+
+@pytest.fixture
+def new_client(live_app):
+    """Call it to get a separate browser session, starting from an empty database in each test."""
+    live_app.run(_reset_database())
+    with contextlib.ExitStack() as clients:
+        yield lambda: clients.enter_context(httpx.Client(base_url=live_app.url, timeout=30))
+
+
+@pytest.fixture
+def anonymous(new_client):
+    """Someone who hasn't logged in."""
+    return new_client()
+
+
+@pytest.fixture
+def admin(new_client):
+    """The default admin, logged in."""
+    client = new_client()
+    checked(log_in(client, "admin", "admin"))
+    return client
+
+
+@pytest.fixture
+def regular_user(admin, new_client):
+    """A regular user created by the admin, logged in."""
+    account = {"username": REGULAR_USERNAME, "password": REGULAR_PASSWORD, "role": "user"}
+    checked(admin.post("/api/user/create", json=account))
+    client = new_client()
+    checked(log_in(client, REGULAR_USERNAME, REGULAR_PASSWORD))
+    return client
+
+
+@pytest.fixture
+def admin_backup(admin):
+    """The admin has imported the main made-up backup. Returns what each import reported."""
+    return import_backup(admin, "messages.xml"), import_backup(admin, "calls.xml")
+
+
+@pytest.fixture
+def regular_user_backup(regular_user):
+    """The regular user has imported a different made-up backup. Returns what each import reported."""
+    return import_backup(regular_user, "other-messages.xml"), import_backup(regular_user, "other-calls.xml")

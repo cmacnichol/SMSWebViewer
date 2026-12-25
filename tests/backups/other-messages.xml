@@ -1,0 +1,16 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Entirely made up. A second person's backup: Ada is in both, Dana only in this one. Never paste real messages here. -->
+<smses count="3" backup_set="00000000-0000-4000-8000-000000000002" backup_date="1711000000000" type="full">
+  <sms protocol="0" address="+14155550150" date="1710504000000" type="1" subject="null" body="The surprise party is on Friday" toa="null" sc_toa="null" service_center="null" read="1" status="-1" locked="0" date_sent="1710504000000" sub_id="1" readable_date="Mar 15, 2024 12:00:00 PM" contact_name="Dana Different" />
+  <sms protocol="0" address="+14155550101" date="1710504030000" type="1" subject="null" body="Please keep the party secret" toa="null" sc_toa="null" service_center="null" read="1" status="-1" locked="0" date_sent="1710504030000" sub_id="1" readable_date="Mar 15, 2024 12:00:30 PM" contact_name="Ada Example" />
+  <mms date="1710763200000" msg_box="1" address="+14155550150" m_type="132" ct_t="application/vnd.wap.multipart.related" sub="null" read="1" readable_date="Mar 18, 2024 12:00:00 PM" contact_name="Dana Different">
+    <parts>
+      <part seq="0" ct="text/plain" name="null" chset="106" cd="null" fn="null" cid="&lt;text&gt;" cl="text.txt" text="Here is the cake" />
+      <part seq="0" ct="image/png" name="cake.png" chset="null" cd="null" fn="null" cid="&lt;cake&gt;" cl="cake.png" text="null" data="iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mM4YWOEFTEMLQkAbgpNgTxbS1oAAAAASUVORK5CYII=" />
+    </parts>
+    <addrs>
+      <addr address="+14155550150" type="137" charset="106" />
+      <addr address="+14155550160" type="151" charset="106" />
+    </addrs>
+  </mms>
+</smses>
