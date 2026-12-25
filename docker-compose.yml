@@ -20,20 +20,19 @@ services:
       - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
       - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
       - OIDC_ISSUER_URL=${OIDC_ISSUER_URL:-}
-      - RUN_MIGRATIONS=false
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health').raise_for_status()"]
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      start_period: 10m # Allows for slow database upgrades
 
   worker:
     build: .
     container_name: smsviewer-worker
     command: ["runuser", "-u", "appuser", "--", "python", "-m", "app.worker"]
-    # Wait for the web app to create the database, so they don't both try to at once
+    # Wait for the web app to create the database
     depends_on:
       smsviewer:
         condition: service_healthy
@@ -54,4 +53,4 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      start_period: 10m # Allows for slow database upgrades

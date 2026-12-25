@@ -45,7 +45,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      start_period: 10m # Allows for slow database upgrades
     restart: unless-stopped
 
   # Runs the sync schedules chosen in Settings. Run only one of these.
@@ -66,10 +66,10 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      start_period: 10m # Allows for slow database upgrades
     restart: unless-stopped
 ```
-Then run `docker-compose up -d`. The worker starts once the web app is healthy, which can take up to a minute.
+Then run `docker-compose up -d`. The worker starts once the web app is healthy, which can take up to a minute, or longer while a new version upgrades a large database.
 
 ## Features
 
@@ -193,6 +193,7 @@ When running SMS Web Viewer in a production environment (like Docker Swarm), the
 - **Background Worker (`worker`)**: Because this container does not run an HTTP server, it utilizes a custom file-based heartbeat. Every time the worker successfully completes its scheduling loop (every 60 seconds), it touches a file at `/tmp/worker_heartbeat`. The provided `docker-stack.yml` includes a built-in healthcheck that verifies this file has been updated within the last 2 minutes. If the process locks up, the container will automatically be marked as `unhealthy`.
 - **Web API (`web`)**: The web container runs a FastAPI server on port 8000. The provided `docker-stack.yml` includes a built-in standard Docker HTTP healthcheck utilizing the `/health` endpoint to verify the application is successfully responding to web requests.
 - **Database (`db`)**: The PostgreSQL container can be health-checked using its native `pg_isready` command (e.g., `pg_isready -U postgres -d smsviewer`).
+- **Startup allowance (`start_period`)**: The web app and the worker can't pass their checks until the database is ready, and only one process prepares it at a time. The 10-minute allowance stops Docker from marking them `unhealthy` during a slow upgrade. It ends at the first successful check, so a normal start isn't any slower. If an upgrade ever needs longer, raise it for both services.
 
 ## Usage Instructions
 

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.config import get_settings
+from app.core.startup_lock import startup_lock
 
 _settings = get_settings()
 
@@ -30,7 +31,7 @@ async_session_maker = async_sessionmaker(
 )
 
 
-async def init_db() -> None:
+async def _prepare_database() -> None:
     """Run Alembic upgrades and data migrations."""
     import logging
     import asyncio
@@ -91,6 +92,12 @@ async def init_db() -> None:
     from app.core.db_migration import run_multi_tenant_migration
     async with engine.begin() as conn:
         await run_multi_tenant_migration(conn)
+
+
+async def init_db() -> None:
+    """Prepare the database, waiting if another process is already doing so."""
+    async with startup_lock(engine):
+        await _prepare_database()
 
 
 async def get_session() -> AsyncGenerator[AsyncSession, None]:
