@@ -1,0 +1,5 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Entirely made up. A second person's calls. Never paste real calls here. -->
+<calls count="1" backup_set="00000000-0000-4000-8000-000000000002" backup_date="1711000000000" type="full">
+  <call number="+14155550150" duration="600" date="1710504300000" type="2" presentation="1" subscription_id="1" readable_date="Mar 15, 2024 12:05:00 PM" contact_name="Dana Different" />
+</calls>
