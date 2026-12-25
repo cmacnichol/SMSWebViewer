@@ -31,7 +31,6 @@ services:
       - APP_HOST=0.0.0.0
       - APP_PORT=8000
       - DEFAULT_COUNTRY_CODE=${DEFAULT_COUNTRY_CODE:-US}
-      - RUN_MIGRATIONS=false
     secrets:
       - database_url
       - secret_key
@@ -51,7 +50,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      start_period: 10m # Allows for slow database upgrades
 
   # Background Scheduler Worker
   worker:
@@ -62,7 +61,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 15s
+      start_period: 10m # Allows for slow database upgrades
     volumes:
       - config-data:/config
     environment:
