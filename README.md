@@ -294,6 +294,37 @@ Available Tools:
 - `get_communication_frequency`: Get monthly message volume statistics.
 - `get_call_stats`: Summarize call history (duration, missed vs. answered).
 
+## Running the tests
+
+The tests start the real app with a temporary database and a made-up backup. They never use your `data` folder, your `.env` file or any outside service.
+
+You need Python 3.11. Install the packages once from the repository folder, ideally in a virtual environment:
+
+```bash
+pip install -r requirements-test.txt
+```
+
+Then run everything with:
+
+```bash
+python -m pytest
+```
+
+This uses SQLite. To run the same tests on PostgreSQL, give the address of a server. The tests create their own database on it and delete it afterwards, so a throwaway container works well:
+
+```bash
+docker run --rm -d --name smsviewer-test-db -p 127.0.0.1:5433:5432 -e POSTGRES_PASSWORD=test postgres:15-alpine
+docker exec smsviewer-test-db sh -c "until pg_isready -h localhost; do sleep 1; done"
+TEST_DATABASE_URL=postgresql+asyncpg://postgres:test@localhost:5433/postgres python -m pytest
+docker stop smsviewer-test-db
+```
+
+In PowerShell, set the address first with `$env:TEST_DATABASE_URL = "postgresql+asyncpg://postgres:test@localhost:5433/postgres"`, then run `python -m pytest`.
+
+Tests listed as `XFAIL` describe known bugs, each with its issue number. When you fix one, the run fails until you remove its `known_bug` marker in `tests/test_known_bugs.py`.
+
+Every pull request runs the tests on both databases and checks that the Docker image builds.
+
 ## Credits
 
 Inspiration for this project was taken from [lowcarbdev/sbv](https://github.com/lowcarbdev/sbv).

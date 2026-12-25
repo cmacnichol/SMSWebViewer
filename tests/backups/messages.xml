@@ -1,0 +1,87 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<!-- Entirely made up: invented people, 555-01xx numbers and generated attachments. Never paste real messages here. -->
+<smses count="17" backup_set="00000000-0000-4000-8000-000000000001" backup_date="1711000000000" type="full">
+
+  <!-- Ada: received, sent, draft and failed. Her number is written two ways but is one conversation. -->
+  <sms protocol="0" address="+14155550101" date="1710504000000" type="1" subject="null" body="Are we still on for lunch?" toa="null" sc_toa="null" service_center="null" read="1" status="-1" locked="0" date_sent="1710504000000" sub_id="1" readable_date="Mar 15, 2024 12:00:00 PM" contact_name="Ada Example" />
+  <sms protocol="0" address="(415) 555-0101" date="1710504060000" type="2" subject="null" body="Yes, see you at noon 🌮" toa="null" sc_toa="null" service_center="null" read="1" status="-1" locked="0" date_sent="0" sub_id="1" readable_date="Mar 15, 2024 12:01:00 PM" contact_name="Ada Example" />
+  <sms protocol="0" address="+14155550101" date="1710504120000" type="3" subject="null" body="Should I bring the" toa="null" sc_toa="null" service_center="null" read="1" status="-1" locked="0" date_sent="0" sub_id="1" readable_date="Mar 15, 2024 12:02:00 PM" contact_name="Ada Example" />
+  <sms protocol="0" address="+14155550101" date="1710504180000" type="5" subject="null" body="Running ten minutes late" toa="null" sc_toa="null" service_center="null" read="1" status="64" locked="0" date_sent="0" sub_id="1" readable_date="Mar 15, 2024 12:03:00 PM" contact_name="Ada Example" />
+
+  <!-- Ben, and a number with no saved name -->
+  <sms protocol="0" address="+14155550102" date="1710590400000" type="1" subject="null" body="Fish &amp; chips tonight?" toa="null" sc_toa="null" service_center="null" read="1" status="-1" locked="0" date_sent="1710590400000" sub_id="1" readable_date="Mar 16, 2024 12:00:00 PM" contact_name="Ben Sample" />
+  <sms protocol="0" address="+14155550103" date="1710590460000" type="1" subject="null" body="Is the bicycle still for sale?" toa="null" sc_toa="null" service_center="null" read="0" status="-1" locked="0" date_sent="1710590460000" sub_id="1" readable_date="Mar 16, 2024 12:01:00 PM" contact_name="(Unknown)" />
+
+  <!-- Named senders, an email sender and a short code -->
+  <sms protocol="0" address="GOOGLE" date="1710676800000" type="1" subject="null" body="G-000000 is your made-up code." toa="null" sc_toa="null" service_center="null" read="1" status="-1" locked="0" date_sent="1710676800000" sub_id="1" readable_date="Mar 17, 2024 12:00:00 PM" contact_name="(Unknown)" />
+  <sms protocol="0" address="Verizon" date="1710676860000" type="1" subject="null" body="Your made-up bill is ready." toa="null" sc_toa="null" service_center="null" read="1" status="-1" locked="0" date_sent="1710676860000" sub_id="1" readable_date="Mar 17, 2024 12:01:00 PM" contact_name="(Unknown)" />
+  <sms protocol="0" address="BANK24" date="1710676920000" type="1" subject="null" body="Your made-up card was used." toa="null" sc_toa="null" service_center="null" read="1" status="-1" locked="0" date_sent="1710676920000" sub_id="1" readable_date="Mar 17, 2024 12:02:00 PM" contact_name="(Unknown)" />
+  <sms protocol="0" address="alerts@example.com" date="1710676980000" type="1" subject="null" body="Your made-up report has arrived." toa="null" sc_toa="null" service_center="null" read="1" status="-1" locked="0" date_sent="1710676980000" sub_id="1" readable_date="Mar 17, 2024 12:03:00 PM" contact_name="(Unknown)" />
+  <sms protocol="0" address="262966" date="1710677040000" type="1" subject="null" body="Your made-up parcel is on its way." toa="null" sc_toa="null" service_center="null" read="1" status="-1" locked="0" date_sent="1710677040000" sub_id="1" readable_date="Mar 17, 2024 12:04:00 PM" contact_name="(Unknown)" />
+
+  <!-- MMS with an image: one with text, one with only the picture -->
+  <mms date="1710763200000" msg_box="1" address="+14155550101" m_type="132" ct_t="application/vnd.wap.multipart.related" sub="null" read="1" readable_date="Mar 18, 2024 12:00:00 PM" contact_name="Ada Example">
+    <parts>
+      <part seq="-1" ct="application/smil" name="null" chset="null" cd="null" fn="null" cid="&lt;smil&gt;" cl="smil.xml" text="&lt;smil&gt;&lt;body/&gt;&lt;/smil&gt;" />
+      <part seq="0" ct="text/plain" name="null" chset="106" cd="null" fn="null" cid="&lt;text&gt;" cl="text.txt" text="Look at this view" />
+      <part seq="0" ct="image/png" name="view.png" chset="null" cd="null" fn="null" cid="&lt;view&gt;" cl="view.png" text="null" data="iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mPQiDqBFTEMLQkAFKhSgeoBy7EAAAAASUVORK5CYII=" />
+    </parts>
+    <addrs>
+      <addr address="+14155550101" type="137" charset="106" />
+      <addr address="+14155550100" type="151" charset="106" />
+    </addrs>
+  </mms>
+  <mms date="1710763260000" msg_box="2" address="+14155550101" m_type="128" ct_t="application/vnd.wap.multipart.related" sub="null" read="1" readable_date="Mar 18, 2024 12:01:00 PM" contact_name="Ada Example">
+    <parts>
+      <part seq="0" ct="image/png" name="reply.png" chset="null" cd="null" fn="null" cid="&lt;reply&gt;" cl="reply.png" text="null" data="iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mPQWBCFFTEMLQkAR+xIgR845kcAAAAASUVORK5CYII=" />
+    </parts>
+    <addrs>
+      <addr address="+14155550100" type="137" charset="106" />
+      <addr address="+14155550101" type="151" charset="106" />
+    </addrs>
+  </mms>
+
+  <!-- Group MMS: one received, one sent -->
+  <mms date="1710849600000" msg_box="1" address="+14155550101~+14155550102~+14155550103" m_type="132" ct_t="application/vnd.wap.multipart.related" sub="null" read="1" readable_date="Mar 19, 2024 12:00:00 PM" contact_name="Ada Example, Ben Sample, (Unknown)">
+    <parts>
+      <part seq="0" ct="text/plain" name="null" chset="106" cd="null" fn="null" cid="&lt;text&gt;" cl="text.txt" text="Who is bringing snacks?" />
+    </parts>
+    <addrs>
+      <addr address="+14155550102" type="137" charset="106" />
+      <addr address="+14155550100" type="151" charset="106" />
+      <addr address="+14155550101" type="151" charset="106" />
+      <addr address="+14155550103" type="151" charset="106" />
+    </addrs>
+  </mms>
+  <mms date="1710849660000" msg_box="2" address="+14155550101~+14155550102~+14155550103" m_type="128" ct_t="application/vnd.wap.multipart.related" sub="null" read="1" readable_date="Mar 19, 2024 12:01:00 PM" contact_name="Ada Example, Ben Sample, (Unknown)">
+    <parts>
+      <part seq="0" ct="text/plain" name="null" chset="106" cd="null" fn="null" cid="&lt;text&gt;" cl="text.txt" text="I will bring the snacks" />
+    </parts>
+    <addrs>
+      <addr address="+14155550100" type="137" charset="106" />
+      <addr address="+14155550101" type="151" charset="106" />
+      <addr address="+14155550102" type="151" charset="106" />
+      <addr address="+14155550103" type="151" charset="106" />
+    </addrs>
+  </mms>
+
+  <!-- A contact card and a calendar item -->
+  <mms date="1710936000000" msg_box="1" address="+14155550102" m_type="132" ct_t="application/vnd.wap.multipart.mixed" sub="null" read="1" readable_date="Mar 20, 2024 12:00:00 PM" contact_name="Ben Sample">
+    <parts>
+      <part seq="0" ct="text/x-vCard" name="Cleo.vcf" chset="null" cd="null" fn="null" cid="&lt;card&gt;" cl="Cleo.vcf" text="null" data="QkVHSU46VkNBUkQNClZFUlNJT046Mi4xDQpGTjpDbGVvIENhbGxvbmx5DQpURUw7Q0VMTDorMTQxNTU1NTAxOTkNCkVORDpWQ0FSRA0K" />
+    </parts>
+    <addrs>
+      <addr address="+14155550102" type="137" charset="106" />
+      <addr address="+14155550100" type="151" charset="106" />
+    </addrs>
+  </mms>
+  <mms date="1710936060000" msg_box="1" address="+14155550102" m_type="132" ct_t="application/vnd.wap.multipart.mixed" sub="null" read="1" readable_date="Mar 20, 2024 12:01:00 PM" contact_name="Ben Sample">
+    <parts>
+      <part seq="0" ct="text/x-vCalendar" name="picnic.vcs" chset="null" cd="null" fn="null" cid="&lt;event&gt;" cl="picnic.vcs" text="null" data="QkVHSU46VkNBTEVOREFSDQpWRVJTSU9OOjEuMA0KQkVHSU46VkVWRU5UDQpTVU1NQVJZOk1hZGUtdXAgcGljbmljDQpEVFNUQVJUOjIwMjQwMzIwVDE3MDAwMFoNCkVORDpWRVZFTlQNCkVORDpWQ0FMRU5EQVINCg==" />
+    </parts>
+    <addrs>
+      <addr address="+14155550102" type="137" charset="106" />
+      <addr address="+14155550100" type="151" charset="106" />
+    </addrs>
+  </mms>
+</smses>
