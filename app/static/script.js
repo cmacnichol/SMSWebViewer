@@ -89,7 +89,12 @@ globalSearchEl.addEventListener('keypress', async (e) => {
         if (!query) return;
         
         document.getElementById('messages-tab').click();
+        // Phones show one panel at a time; switch now so the spinner and errors are visible too
+        document.getElementById('app-container').classList.add('mobile-chat-active');
+        // Drop the open conversation, or the scroll handler loads its older messages in here
+        currentMessagesToRender = [];
         chatWindow.innerHTML = '<div class="text-center p-4"><div class="spinner-border text-primary" role="status"></div></div>';
+        chatWindow.scrollTop = 0;
         
         try {
             const res = await fetch(`${API_BASE}/search/global?q=${encodeURIComponent(query)}`);
