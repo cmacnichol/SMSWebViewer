@@ -20,13 +20,21 @@ async def bulk_upsert(
     model: Any,
     records: list[dict],
     batch_size: int = 500,
-) -> int:
-    """Insert records with ON CONFLICT (hash) DO NOTHING. Processes in batches."""
-    if not records:
-        return 0
+) -> dict[str, int]:
+    """Insert records with ON CONFLICT (hash) DO NOTHING. Processes in batches.
 
-    inserted = 0
+    Returns the id of each row inserted here, by hash. Rows that were already there, or that another
+    import inserted first, are left out.
+    """
+    if not records:
+        return {}
+
+    inserted: dict[str, int] = {}
     dialect = session.bind.dialect.name
+
+    # On PostgreSQL, two imports that insert the same rows in different orders can deadlock. Sorting by
+    # date rather than hash keeps messages with the same timestamp in the order the backup has them.
+    records = sorted(records, key=lambda record: record["date_ms"])
 
     for i in range(0, len(records), batch_size):
         batch = records[i : i + batch_size]
@@ -42,15 +50,15 @@ async def bulk_upsert(
                 .values(batch)
                 .on_conflict_do_nothing(index_elements=["hash"])
             )
-        result = await session.execute(stmt)
-        inserted += result.rowcount if result.rowcount else 0
+        result = await session.execute(stmt.returning(model.hash, model.id))
+        inserted.update({row.hash: row.id for row in result})
 
     return inserted
 
 
 async def bulk_insert_sms(session: AsyncSession, records: list[dict]) -> int:
     """Insert SMS records with deduplication."""
-    count = await bulk_upsert(session, SMS, records)
+    count = len(await bulk_upsert(session, SMS, records))
     logger.info(f"Inserted {count} new SMS records (of {len(records)} total)")
     return count
 
@@ -64,7 +72,7 @@ async def bulk_insert_mms(
     if not records:
         return 0
 
-    # 1. Fetch existing hashes to prevent duplicate MMSPart insertion
+    # 1. Fetch existing hashes, to skip most of the work when a backup was imported before
     existing_hashes = set()
     all_hashes = [r["hash"] for r in records]
     for i in range(0, len(all_hashes), 500):
@@ -80,23 +88,13 @@ async def bulk_insert_mms(
         return 0
 
     # 3. Insert new MMS records
-    count = await bulk_upsert(session, MMS, new_records)
+    hash_to_id = await bulk_upsert(session, MMS, new_records)
+    count = len(hash_to_id)
     logger.info(f"Inserted {count} new MMS records (of {len(records)} total)")
 
-    # 4. Insert parts only for the newly inserted records
+    # 4. Insert parts only for the records inserted here. An import running at the same time may have
+    # inserted some of new_records since step 1, and it inserts their parts too.
     if parts_map and count > 0:
-        new_hashes = [r["hash"] for r in new_records]
-        
-        # Fetch the IDs of the newly inserted MMS records
-        hash_to_id = {}
-        for i in range(0, len(new_hashes), 500):
-            batch_hashes = new_hashes[i : i + 500]
-            result = await session.execute(
-                select(MMS.id, MMS.hash).where(MMS.hash.in_(batch_hashes))
-            )
-            for mms_id, mms_hash in result.all():
-                hash_to_id[mms_hash] = mms_id
-
         # Prepare parts for bulk insert
         parts_to_insert = []
         for mms_hash, parts in parts_map:
@@ -126,6 +124,6 @@ async def bulk_insert_mms(
 
 async def bulk_insert_calls(session: AsyncSession, records: list[dict]) -> int:
     """Insert Call records with deduplication."""
-    count = await bulk_upsert(session, Call, records)
+    count = len(await bulk_upsert(session, Call, records))
     logger.info(f"Inserted {count} new Call records (of {len(records)} total)")
     return count
