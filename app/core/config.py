@@ -13,9 +13,6 @@ class Settings(BaseSettings):
     GCP_CLIENT_SECRET: str = ""
     OAUTH_REDIRECT_URI: str = "http://localhost:8000/api/auth/callback"
 
-    # Cron expression for automatic sync (default: 2 AM daily)
-    SYNC_SCHEDULE: str = "0 2 * * *"
-
     # Default country code for phone normalization (E.164)
     DEFAULT_COUNTRY_CODE: str = "US"
 
@@ -35,7 +32,10 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=True,
-        secrets_dir="/run/secrets"
+        secrets_dir="/run/secrets",
+        # Existing .env files may hold settings that have since been removed
+        # (such as SYNC_SCHEDULE). Without this, they stop the app from starting.
+        extra="ignore",
     )
 
 

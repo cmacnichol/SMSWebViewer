@@ -46,8 +46,9 @@ GCP_CLIENT_SECRET=""
 OAUTH_REDIRECT_URI="http://localhost:8000/api/auth/callback"
 
 # Optional Sync settings
-SYNC_SCHEDULE="0 2 * * *"
 DEFAULT_COUNTRY_CODE="US"
+# Time zone for sync schedules, such as "Europe/London"
+TZ="UTC"
 "@
     Set-Content -Path $EnvFile -Value $Template
     Write-Log "Created .env file at $EnvFile"
