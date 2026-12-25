@@ -1049,6 +1049,11 @@ document.getElementById('btn-logout')?.addEventListener('click', async (e) => {
 const tokensModalEl = document.getElementById('tokensModal');
 if (tokensModalEl) {
     tokensModalEl.addEventListener('show.bs.modal', loadTokens);
+    // A token is shown once, so don't keep it for the next time the dialog opens
+    tokensModalEl.addEventListener('hidden.bs.modal', () => {
+        document.getElementById('new-token-alert').classList.add('d-none');
+        document.getElementById('new-token-value').textContent = '';
+    });
 }
 
 async function loadTokens() {
@@ -1068,7 +1073,7 @@ async function loadTokens() {
                 li.className = 'list-group-item d-flex justify-content-between align-items-center';
                 const date = new Date(t.created_at).toLocaleString();
                 const badge = t.is_global ? '<span class="badge bg-danger ms-2">Global</span>' : '';
-                const desc = t.description ? `<div class="small text-muted mb-1">${t.description}</div>` : '';
+                const desc = t.description ? `<div class="small text-muted mb-1">${escapeHtml(t.description)}</div>` : '';
                 li.innerHTML = `
                     <div>
                         <strong>Token ID: ${t.id}</strong> ${badge}
@@ -1099,31 +1104,63 @@ async function revokeToken(id) {
     }
 }
 
-document.getElementById('btn-generate-token')?.addEventListener('click', async () => {
+// FastAPI sends `detail` as text for its own errors and as a list for validation
+// errors. A proxy in front of the app may answer with something that isn't JSON.
+async function readApiError(res) {
+    const data = await res.json().catch(() => null);
+    const detail = data?.detail;
+    if (typeof detail === 'string' && detail) return detail;
+    if (Array.isArray(detail)) {
+        const problems = detail.filter(d => typeof d?.msg === 'string').map(d => {
+            const field = Array.isArray(d.loc) ? d.loc.slice(1).join('.') : '';
+            return field ? `${field}: ${d.msg}` : d.msg;
+        });
+        if (problems.length) return problems.join('; ');
+    }
+    return `The server could not complete the request (status ${res.status}).`;
+}
+
+document.getElementById('btn-generate-token')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
     const isGlobal = document.getElementById('global-token-check')?.checked || false;
     const desc = document.getElementById('token-description-input')?.value.trim() || 'Generated API Token';
+    btn.disabled = true;
     try {
-        const res = await fetch(`${API_BASE}/user/tokens?is_global=${isGlobal}&description=${encodeURIComponent(desc)}`, { method: 'POST' });
+        const res = await fetch(`${API_BASE}/user/tokens`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ description: desc, is_global: isGlobal })
+        });
         if (res.ok) {
             const data = await res.json();
             document.getElementById('new-token-value').textContent = data.token;
             document.getElementById('new-token-alert').classList.remove('d-none');
             const descInput = document.getElementById('token-description-input');
             if (descInput) descInput.value = '';
+            document.getElementById('btn-copy-token').focus();
             loadTokens();
         } else {
-            const data = await res.json();
-            alert('Error: ' + data.detail);
+            alert('Error: ' + await readApiError(res));
         }
     } catch (e) {
         alert('Failed to generate token');
+    } finally {
+        // A fast reply can land between the two clicks of a double-click, so stay
+        // disabled long enough that the second click doesn't create another token
+        setTimeout(() => { btn.disabled = false; }, 1000);
     }
 });
 
 document.getElementById('btn-copy-token')?.addEventListener('click', async () => {
-    const tokenVal = document.getElementById('new-token-value').textContent;
+    const tokenEl = document.getElementById('new-token-value');
     try {
-        await navigator.clipboard.writeText(tokenVal);
+        if (navigator.clipboard) {
+            await navigator.clipboard.writeText(tokenEl.textContent);
+        } else {
+            // Browsers only offer navigator.clipboard over HTTPS or on localhost
+            window.getSelection().selectAllChildren(tokenEl);
+            if (!document.execCommand('copy')) throw new Error('Copy command refused');
+        }
         const icon = document.querySelector('#btn-copy-token i');
         if (icon) {
             icon.className = 'fas fa-check text-success';
