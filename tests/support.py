@@ -5,13 +5,16 @@ import http.server
 import itertools
 import json
 import logging
+import re
 import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import httplib2
 import httpx
+import requests
 import uvicorn
 from mcp import ClientSession
 from mcp.client.sse import sse_client
@@ -81,15 +84,18 @@ class GoogleStandIn(http.server.ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), self.Handler)
         self.url = f"http://127.0.0.1:{self.server_port}"
         self.logins, self.access_tokens = set(), set()
-        self.requests = []  # "token" or the name of the file, or "list", for each request
+        self.requests = []  # "token", "list" or the name of the file, or "more of" it, for each request
         self.login_error = self.drive_error = None  # set to (status, body) to answer with that
         self.cut_off = False  # whether to hang up in the middle of each download
         self._numbers = itertools.count(1)
-        self._gate = None
+        self._gate = self._held = None
 
-    def hold(self):
-        """Leave requests without an answer from now on. Setting the event this returns answers them all."""
-        self._gate = threading.Event()
+    def hold(self, request=None):
+        """Leave requests without an answer from now on, or only those with the given name.
+
+        Setting the event this returns answers them all.
+        """
+        self._gate, self._held = threading.Event(), request
         return self._gate
 
     def answer_new_requests(self):
@@ -101,6 +107,11 @@ class GoogleStandIn(http.server.ThreadingHTTPServer):
         while len(self.requests) < count:
             assert time.monotonic() < deadline, f"Google was only asked {self.requests}"
             time.sleep(0.01)
+
+    def wait_for(self, request):
+        """Wait until there has been a request with this name."""
+        while request not in self.requests:
+            self.wait_for_requests(len(self.requests) + 1)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
@@ -126,14 +137,17 @@ class GoogleStandIn(http.server.ThreadingHTTPServer):
             url = urlsplit(self.path)
             query = parse_qs(url.query).get("q", [""])[0]
             name = url.path.rpartition("/")[2]
-            self._received("list" if query else name)
+            first_byte = int(self.headers.get("Range", "bytes=0-").removeprefix("bytes=").split("-")[0])
+            self._received("list" if query else f"more of {name}" if first_byte else name)
+            if name == "saving":  # not something Google does, see sync_process.py
+                return self._answer(200, "")
             if self.headers["Authorization"].removeprefix("Bearer ") not in google.access_tokens:
                 error = {"message": "Invalid Credentials", "domain": "global", "reason": "authError"}
                 return self._answer(401, {"error": {"code": 401, "message": error["message"], "errors": [error]}})
             if google.drive_error:
                 return self._answer(*google.drive_error)
             if not query:
-                return self._answer(200, (BACKUPS / name).read_bytes())
+                return self._send_file((BACKUPS / name).read_bytes(), first_byte)
             if "mimeType" in query:
                 return self._answer(200, {"files": [{"id": "made-up-folder", "name": "Backups"}]})
             name = "calls.xml" if "'calls'" in query else "messages.xml"
@@ -141,21 +155,47 @@ class GoogleStandIn(http.server.ThreadingHTTPServer):
             self._answer(200, {"files": [{"id": name, "name": name, "modifiedTime": changed}]})
 
         def _received(self, request):
-            gate = self.server._gate
+            gate, held = self.server._gate, self.server._held
             self.server.requests.append(request)
-            if gate:
-                gate.wait(20)
+            if gate and held in (None, request):
+                gate.wait(60)
 
-        def _answer(self, status, body):
+        def _send_file(self, content, first_byte):
+            """Send the part that was asked for. The library asks for 100 MB at a time."""
+            part = content[first_byte : int(self.headers["Range"].rpartition("-")[2]) + 1]
+            last_byte = first_byte + len(part) - 1
+            self._answer(206, part, {"Content-Range": f"bytes {first_byte}-{last_byte}/{len(content)}"})
+
+        def _answer(self, status, body, headers={}):
             cut_off = self.server.cut_off and isinstance(body, bytes)
             body = body if isinstance(body, bytes) else (body if isinstance(body, str) else json.dumps(body)).encode()
             self.send_response(status)
-            self.send_header("Content-Length", str(len(body)))
+            for name, value in {"Content-Length": str(len(body)), **headers}.items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body[: 100 + len(self.server.requests)] if cut_off else body)
 
         def log_message(self, *_):
             pass
+
+
+def redirect_google(google, replace=setattr) -> None:
+    """Send everything that Google's library sends to Google to `google.url` instead."""
+
+    def stand_in(url):
+        return re.sub(r"^https://(oauth2|www)\.googleapis\.com", lambda _: google.url, url)
+
+    drive_request, login_request = httplib2.Http.request, requests.adapters.HTTPAdapter.send
+
+    def send_drive_request(self, uri, *args, **kwargs):
+        return drive_request(self, stand_in(uri), *args, **kwargs)
+
+    def send_login_request(self, request, *args, **kwargs):
+        request.url = stand_in(request.url)
+        return login_request(self, request, *args, **kwargs)
+
+    replace(httplib2.Http, "request", send_drive_request)
+    replace(requests.adapters.HTTPAdapter, "send", send_login_request)
 
 
 def checked(response: httpx.Response) -> httpx.Response:

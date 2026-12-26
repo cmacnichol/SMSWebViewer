@@ -2,13 +2,16 @@
 
 import asyncio
 from collections.abc import Callable
+import contextlib
 from datetime import datetime, timezone
 import http.client
 import logging
 from pathlib import Path
 import socket
 import ssl
-from typing import Any
+import tempfile
+import time
+from typing import Any, BinaryIO
 
 import httplib2
 from google.auth.exceptions import RefreshError, TransportError
@@ -201,10 +204,14 @@ def _resolve_newest_file(service, folder_id: str, is_calls: bool) -> str:
     return selected["id"], mod_time
 
 
-def _download_file(service, file_id: str, dest_path: Path, progress_callback=None) -> Path:
-    """Download a file from Google Drive to a local path."""
+def _download_file(service, file_id: str, progress_callback=None) -> BinaryIO:
+    """Download a file from Google Drive to a temporary file, and return that.
+
+    It has no name on the disk, and is gone when it is closed or when the app ends for any reason.
+    """
     request = service.files().get_media(fileId=file_id)
-    with open(dest_path, "wb") as fh:
+    fh = tempfile.TemporaryFile()
+    try:
         downloader = MediaIoBaseDownload(fh, request)
         done = False
         while not done:
@@ -213,11 +220,28 @@ def _download_file(service, file_id: str, dest_path: Path, progress_callback=Non
                 pct = int(status.progress() * 100)
                 if progress_callback:
                     progress_callback(pct)
-    logger.info(f"Downloaded to {dest_path}")
-    return dest_path
+        fh.seek(0)
+    except BaseException:
+        fh.close()
+        raise
+    logger.info("Downloaded the backup")
+    return fh
 
 
-async def download_xml(is_calls: bool = False, last_modified: str | None = None, user_id: str = None, progress_callback=None) -> tuple[Path | None, str | None]:
+def remove_old_downloads(user_id: str) -> None:
+    """Remove what earlier versions left behind when a sync of this user failed or was cut short.
+
+    They downloaded to these files. One that changed today is left alone, because an earlier version of the
+    app or worker could still be using it.
+    """
+    for kind in ("sms", "calls"):
+        path = Path(f"/tmp/{user_id}_{kind}_backup.xml")
+        with contextlib.suppress(OSError):
+            if time.time() - path.stat().st_mtime > 24 * 60 * 60:
+                path.unlink()
+
+
+async def download_xml(is_calls: bool = False, last_modified: str | None = None, user_id: str = None, progress_callback=None) -> tuple[BinaryIO | None, str | None]:
     """Download the newest XML backup file from the configured Google Drive folder.
 
     Args:
@@ -227,12 +251,10 @@ async def download_xml(is_calls: bool = False, last_modified: str | None = None,
         progress_callback: Optional function to call with download percentage.
 
     Returns:
-        Tuple of (Path to the downloaded XML file or None if skipped, new modifiedTime)
+        Tuple of (the downloaded XML file, to be closed by the caller, or None if skipped, new modifiedTime)
     """
     if not user_id:
         raise ValueError("user_id must be provided for download_xml")
-
-    dest = Path(f"/tmp/{user_id}_{'calls' if is_calls else 'sms'}_backup.xml")
 
     async with async_session_maker() as session:
         stmt = select(AppConfig).where(AppConfig.user_id == user_id)
@@ -248,6 +270,6 @@ async def download_xml(is_calls: bool = False, last_modified: str | None = None,
             logger.info(f"File hasn't changed since {last_modified}. Skipping download.")
             return None, mod_time
             
-        return _download_file(service, resolved_id, dest, progress_callback), mod_time
+        return _download_file(service, resolved_id, progress_callback), mod_time
 
     return await use_drive(user_id, _sync_download)

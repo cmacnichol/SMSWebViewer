@@ -10,7 +10,6 @@ environment is ignored, and `.env` is never read. Set `TEST_DATABASE_URL` to use
 import asyncio
 import contextlib
 import os
-import re
 import secrets
 import sys
 import sysconfig
@@ -20,10 +19,8 @@ import uuid
 from pathlib import Path
 
 import asyncpg
-import httplib2
 import httpx
 import pytest
-import requests
 from playwright.sync_api import sync_playwright
 from sqlalchemy.engine import make_url
 
@@ -83,7 +80,7 @@ with contextlib.chdir(SANDBOX):
     from app.main import app
     from app.models import Base
 
-    from tests.support import GoogleStandIn, LiveApp, checked, import_backup, log_in
+    from tests.support import GoogleStandIn, LiveApp, checked, import_backup, log_in, redirect_google
 
 REGULAR_USERNAME = "robin"
 REGULAR_PASSWORD = "made-up-password"
@@ -130,6 +127,7 @@ def live_app(_work_outside_the_repo):
     database = _temporary_postgres_database() if POSTGRES_SERVER else contextlib.nullcontext()
     with database, pytest.MonkeyPatch.context() as patch:
         patch.setattr("app.services.gdrive.Path", _path_in_sandbox)
+        patch.setattr("app.core.sync_lock.SERVER_START_SECONDS", 0)
         with LiveApp(app, on_stop=engine.dispose) as running:
             yield running
 
@@ -191,20 +189,7 @@ def google(live_app, monkeypatch):
     with GoogleStandIn() as server:
         threading.Thread(target=server.serve_forever, args=[0.05], daemon=True).start()
 
-        def stand_in(url):
-            return re.sub(r"^https://(oauth2|www)\.googleapis\.com", lambda _: server.url, url)
-
-        drive_request, login_request = httplib2.Http.request, requests.adapters.HTTPAdapter.send
-
-        def send_drive_request(self, uri, *args, **kwargs):
-            return drive_request(self, stand_in(uri), *args, **kwargs)
-
-        def send_login_request(self, request, *args, **kwargs):
-            request.url = stand_in(request.url)
-            return login_request(self, request, *args, **kwargs)
-
-        monkeypatch.setattr(httplib2.Http, "request", send_drive_request)
-        monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send_login_request)
+        redirect_google(server, monkeypatch.setattr)
         monkeypatch.setattr(get_settings(), "GCP_CLIENT_ID", "made-up-client")
         monkeypatch.setattr(get_settings(), "GCP_CLIENT_SECRET", "made-up-client-secret")
         yield server

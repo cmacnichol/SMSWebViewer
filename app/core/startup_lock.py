@@ -43,12 +43,17 @@ async def _postgres_lock(engine: AsyncEngine) -> AsyncGenerator[None, None]:
         yield
 
 
-@asynccontextmanager
-async def _sqlite_lock(engine: AsyncEngine) -> AsyncGenerator[None, None]:
+async def sqlite_file(engine: AsyncEngine) -> str:
+    """The path of the database, or an empty text if it is in memory, where no other process can use it."""
     # Ask SQLite for the path, because DATABASE_URL can give it in several forms
     async with engine.connect() as connection:
-        path = (await connection.exec_driver_sql("PRAGMA database_list")).first().file
-    if not path:  # An in-memory database, which no other process can use
+        return (await connection.exec_driver_sql("PRAGMA database_list")).first().file
+
+
+@asynccontextmanager
+async def _sqlite_lock(engine: AsyncEngine) -> AsyncGenerator[None, None]:
+    path = await sqlite_file(engine)
+    if not path:
         yield
         return
 

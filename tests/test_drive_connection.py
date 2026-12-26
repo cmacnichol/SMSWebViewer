@@ -5,20 +5,27 @@ sent. test_notifications.py covers the sending.
 """
 
 import asyncio
+import gc
 import logging
+import os
+import tempfile
 import threading
+import time
+import weakref
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from sqlalchemy import event, update
+from sqlalchemy import event, select, text, update
 from sqlalchemy.exc import OperationalError
 
 from app import worker
+from app.core import sync_lock
 from app.core.database import async_session_maker, engine
 from app.models import AppConfig
 from app.services import gdrive, notifier, pipeline
+from tests.conftest import SANDBOX
 from tests.support import ai_client, checked, connect_drive, get_json
 
 LOGIN_EXPIRED = (
@@ -81,8 +88,8 @@ def _connected(client):
 
 
 async def _finished():
-    """Wait until no sync is running and no alert is on its way."""
-    names = ("run_ingestion_pipeline", "send_notification", "record")
+    """Wait until no sync is running and no progress or alert is on its way."""
+    names = ("run_ingestion_pipeline", "_save_progress", "send_notification", "record")
     while tasks := [task for task in asyncio.all_tasks() if task.get_coro().__name__ in names]:
         await asyncio.wait(tasks)
 
@@ -94,7 +101,7 @@ def _sync(app, client):
     return _status(client)
 
 
-async def _change_saved_login(user_id, **values):
+async def _change_saved(user_id, **values):
     async with async_session_maker() as session:
         await session.execute(update(AppConfig).where(AppConfig.user_id == user_id).values(**values))
         await session.commit()
@@ -108,11 +115,11 @@ def _token_refused(app, client, google):
 
 
 def _token_known_to_be_expired(app, client, google):
-    app.run(_change_saved_login(_user_id(client), gdrive_token_expiry=1))
+    app.run(_change_saved(_user_id(client), gdrive_token_expiry=1))
 
 
 def _no_token(app, client, google):
-    app.run(_change_saved_login(_user_id(client), gdrive_access_token=None, gdrive_token_expiry=None))
+    app.run(_change_saved(_user_id(client), gdrive_access_token=None, gdrive_token_expiry=None))
 
 
 @pytest.mark.parametrize("why", [_token_refused, _token_known_to_be_expired, _no_token])
@@ -199,7 +206,7 @@ def sync_about_to_fail(request, live_app, user, google):
     """A sync that is waiting for Google, which will give it bad news. Call it to let that happen."""
     answer_now = google.hold()
     if request.param == "expired login":
-        live_app.run(_change_saved_login(_user_id(user), gdrive_token_expiry=1))
+        live_app.run(_change_saved(_user_id(user), gdrive_token_expiry=1))
     checked(user.post("/api/sync"))
     google.wait_for_requests(1)
     google.answer_new_requests()
@@ -296,7 +303,7 @@ def test_syncs_that_fail_at_the_same_time_give_one_alert(live_app, user, google,
     answer_now = google.hold()
     if expired:
         google.logins.clear()
-        live_app.run(_change_saved_login(_user_id(user), gdrive_token_expiry=1))
+        live_app.run(_change_saved(_user_id(user), gdrive_token_expiry=1))
     else:
         google.drive_error = SERVER_ERROR
     for _ in range(4):
@@ -386,6 +393,172 @@ def test_an_assistant_is_told_why_a_sync_failed(live_app, admin, google, alerts)
     (stats,) = assistant.records("get_database_stats")
     assert stats["sync_status"].endswith(f" failed: {gdrive.NOT_CONNECTED}")
     assert alerts == []
+
+
+# ---- Syncs that overlap or are cut short ----
+
+# test_interrupted_syncs.py kills real processes. Here, a status that says "running" while there is no sync stands
+# for one that was cut short. Earlier versions left that behind too.
+
+
+def _cut_short(app, client):
+    app.run(_change_saved(_user_id(client), last_sync_status="running", last_sync_time="2024-01-01T00:00:00+00:00"))
+
+
+def test_an_interruption_between_two_failures_gives_no_alert(live_app, user, google, alerts):
+    _drive_is_broken(google)
+    failed = _sync(live_app, user)
+    _cut_short(live_app, user)
+    assert _status(user) == ("error", pipeline.INTERRUPTED)
+    assert _sync(live_app, user) == failed
+    assert len(alerts) == 1
+
+
+def test_a_sync_of_someone_else_makes_no_difference(live_app, user, regular_user, google):
+    _save_settings(regular_user)
+    _cut_short(live_app, regular_user)
+    answer_now = google.hold()
+    checked(user.post("/api/sync"))
+    google.wait_for_requests(1)
+    assert _status(regular_user) == ("error", pipeline.INTERRUPTED)
+    answer_now.set()
+    live_app.run(_finished())
+
+
+async def _saved_status(user_id):
+    """What another copy of the app, which hasn't started the sync itself, goes by."""
+    async with async_session_maker() as session:
+        return await session.scalar(select(AppConfig.last_sync_status).where(AppConfig.user_id == user_id))
+
+
+def test_an_earlier_sync_does_not_end_a_later_one(live_app, user, google, alerts):
+    first = google.hold()
+    checked(user.post("/api/sync"))
+    google.wait_for_requests(1)
+    second = google.hold()
+    checked(user.post("/api/sync"))
+    google.wait_for_requests(2)
+
+    google.answer_new_requests()
+    google.drive_error = SERVER_ERROR
+    first.set()
+    live_app.run(_one_sync_left())
+    assert live_app.run(_saved_status(_user_id(user))) == "running"
+    google.drive_error = None
+    second.set()
+    live_app.run(_finished())
+    assert _status(user) == ("success", "")
+    assert alerts == []
+
+
+async def _one_sync_left():
+    while len([task for task in asyncio.all_tasks() if task.get_coro().__name__ == "run_ingestion_pipeline"]) > 1:
+        await asyncio.sleep(0.01)
+
+
+def test_late_progress_does_not_reopen_a_finished_sync(live_app, user, monkeypatch):
+    make_callback, callbacks = pipeline.make_progress_callback, []
+
+    def keep_callback(*args):
+        callbacks.append(make_callback(*args))
+        return callbacks[-1]
+
+    monkeypatch.setattr(pipeline, "make_progress_callback", keep_callback)
+    assert _sync(live_app, user) == ("success", "")
+    before = get_json(user, "/api/sync/status")
+    for callback in callbacks:
+        callback(50)
+    live_app.run(_finished())
+    assert get_json(user, "/api/sync/status") == before
+
+
+@pytest.mark.parametrize("started_by", ["page", "assistant"])
+def test_a_running_sync_is_not_thrown_away(live_app, user, monkeypatch, started_by):
+    """Python can throw away a task that waits for something that nothing else refers to."""
+    ingest, waiting = pipeline.ingest_sms_mms_file, []
+
+    async def wait_and_ingest(*args):
+        go_on = asyncio.get_running_loop().create_future()
+        waiting.append(weakref.ref(go_on))
+        await go_on
+        return await ingest(*args)
+
+    async def go_on():
+        future = waiting[0]()
+        assert future, "the sync was thrown away"
+        future.set_result(None)
+
+    monkeypatch.setattr(pipeline, "ingest_sms_mms_file", wait_and_ingest)
+    if started_by == "page":
+        checked(user.post("/api/sync"))
+    else:
+        ai_client(live_app, user).text("trigger_background_sync")
+    while not waiting:
+        time.sleep(0.01)
+    gc.collect()
+    live_app.run(go_on())
+    live_app.run(_finished())
+    assert _status(user) == ("success", "")
+
+
+def test_a_failure_is_logged_once(live_app, user, google, caplog):
+    _drive_is_broken(google)
+    _sync(live_app, user)
+    gc.collect()
+    assert [record.name for record in caplog.records if record.levelno >= logging.ERROR] == ["app.services.pipeline"]
+
+
+@pytest.mark.skipif(engine.dialect.name == "sqlite", reason="SQLite has no connection that can break")
+def test_a_sync_takes_its_lock_again_when_the_connection_breaks(live_app, user, google, monkeypatch):
+    monkeypatch.setattr(sync_lock, "CHECK_SECONDS", 0.05)
+    locks = f"FROM pg_locks WHERE locktype = 'advisory' AND classid = {sync_lock.POSTGRES_LOCK_ID}"
+
+    async def query(sql):
+        async with engine.connect() as connection:
+            return (await connection.execute(text(sql))).scalars().all()
+
+    answer_now = google.hold()
+    checked(user.post("/api/sync"))
+    google.wait_for_requests(1)
+    (first_connection,) = live_app.run(query(f"SELECT pid {locks}"))
+    live_app.run(query(f"SELECT pg_terminate_backend(pid) {locks}"))
+    deadline = time.monotonic() + 10
+    while live_app.run(query(f"SELECT pid {locks}")) in ([], [first_connection]):
+        assert time.monotonic() < deadline, "the lock was not taken again"
+        time.sleep(0.05)
+    answer_now.set()
+    live_app.run(_finished())
+    assert _status(user) == ("success", "")
+    assert live_app.run(query(f"SELECT pid {locks}")) == []
+
+
+# ---- Downloaded files ----
+
+
+def test_a_failed_download_leaves_no_file(live_app, user, google, monkeypatch, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    _downloads_are_cut_off(google)
+    assert _sync(live_app, user) == ("error", f"{NO_CONNECTION} An alert was sent.")
+    assert [*tmp_path.iterdir(), *SANDBOX.glob("*backup.xml")] == []
+
+
+def test_files_that_earlier_versions_left_behind(live_app, user):
+    """They were called this, in /tmp. A new one could belong to an earlier version that is still running."""
+    old, new, not_ours = [
+        SANDBOX / name
+        for name in (f"{_user_id(user)}_sms_backup.xml", f"{_user_id(user)}_calls_backup.xml", "holiday_sms_backup.xml")
+    ]
+    two_days_ago = time.time() - 2 * 24 * 60 * 60
+    for file in (old, new, not_ours):
+        file.write_text("<smses>")
+        if file != new:
+            os.utime(file, (two_days_ago, two_days_ago))
+    try:
+        assert _sync(live_app, user) == ("success", "")
+        assert [file.exists() for file in (old, new, not_ours)] == [False, True, True]
+    finally:
+        for file in (old, new, not_ours):
+            file.unlink(missing_ok=True)
 
 
 # ---- Schedules ----
@@ -496,7 +669,7 @@ def test_schedules_of_others_go_on(live_app, user, regular_user, google, schedul
     [("POST", "/api/sync"), ("GET", "/api/gdrive/folders"), ("GET", "/api/auth/callback?code=made-up-code")],
 )
 def test_others_can_use_the_app_while_google_is_slow(live_app, user, regular_user, google, method, path):
-    live_app.run(_change_saved_login(_user_id(user), gdrive_access_token=None))
+    live_app.run(_change_saved(_user_id(user), gdrive_access_token=None))
     answer_now = google.hold()
     waiting = threading.Thread(target=user.request, args=[method, path])
     waiting.start()
