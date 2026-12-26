@@ -20,7 +20,7 @@
       rel="stylesheet"
       href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap"
     />
-    <script defer src="script.js?v=1.4"></script>
+    <script defer src="script.js?v=1.5"></script>
     <style>
       :root {
         --bg-primary: #f8f9fa;
@@ -231,6 +231,7 @@
         line-height: 1.4;
         box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
         word-wrap: break-word;
+        white-space: pre-line;
       }
 
       .message-bubble.incoming {
@@ -284,19 +285,25 @@
         cursor: pointer;
       }
 
+      /* As wide as the chat window and not see-through, so that the label at the top hides the earlier ones */
       .date-divider {
         text-align: center;
-        margin: 1rem 0;
+        margin: 0.5rem -1rem;
+        padding: 0.5rem 0;
         position: sticky;
-        top: 10px;
+        top: -1rem; /* cancels out the padding of the chat window */
         z-index: 5;
+        background-color: inherit;
       }
       .date-divider span {
         background: rgba(0, 0, 0, 0.1);
         padding: 4px 12px;
         border-radius: 12px;
         font-size: 0.75rem;
-        backdrop-filter: blur(5px);
+      }
+      /* Keeps a button that gets the keyboard focus out from behind the label */
+      .message-bubble :focus {
+        scroll-margin-top: 3rem;
       }
       mark {
         background-color: #ffeb3b;
@@ -465,6 +472,10 @@
         }
         #btn-mobile-back {
           display: inline-block !important;
+        }
+        /* The dates are below the text here */
+        .search-bar-expanded {
+          max-height: 8rem;
         }
       }
       .highlight-pulse {
@@ -832,7 +843,7 @@
       aria-hidden="true"
     >
       <div class="modal-dialog modal-dialog-centered">
-        <div class="modal-content text-dark">
+        <div class="modal-content">
           <div class="modal-header">
             <h5 class="modal-title">Sign In</h5>
           </div>
@@ -885,7 +896,7 @@
     <!-- Tokens Modal -->
     <div class="modal fade" id="tokensModal" tabindex="-1" aria-hidden="true">
       <div class="modal-dialog">
-        <div class="modal-content text-dark">
+        <div class="modal-content">
           <div class="modal-header">
             <h5 class="modal-title">API Tokens</h5>
             <button
@@ -962,7 +973,7 @@
     <!-- Change Password Modal -->
     <div class="modal fade" id="passwordModal" tabindex="-1" aria-hidden="true">
       <div class="modal-dialog modal-dialog-centered">
-        <div class="modal-content text-dark">
+        <div class="modal-content">
           <div class="modal-header">
             <h5 class="modal-title">Change Password</h5>
             <button
@@ -1027,7 +1038,7 @@
       aria-hidden="true"
     >
       <div class="modal-dialog modal-lg">
-        <div class="modal-content text-dark">
+        <div class="modal-content">
           <div class="modal-header">
             <h5 class="modal-title">User Management</h5>
             <button
@@ -1126,7 +1137,7 @@
       aria-hidden="true"
     >
       <div class="modal-dialog">
-        <div class="modal-content text-dark">
+        <div class="modal-content">
           <div class="modal-header">
             <h5 class="modal-title" id="settingsModalLabel">Settings</h5>
             <button
