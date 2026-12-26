@@ -109,11 +109,9 @@ globalSearchEl.addEventListener('keypress', async (e) => {
 
 function renderGlobalSearchResults(messages, query) {
     if (!messages || messages.length === 0) {
-        chatWindow.innerHTML = `
-            <div class="empty-state">
-                <i class="fas fa-search d-block"></i>
-                <p>No messages found matching "${escapeHtml(query)}"</p>
-            </div>`;
+        chatWindow.replaceChildren(make('div', { className: 'empty-state' },
+            make('i', { className: 'fas fa-search d-block' }),
+            make('p', {}, `No messages found matching "${query}"`)));
         return;
     }
     
@@ -121,54 +119,53 @@ function renderGlobalSearchResults(messages, query) {
     document.querySelectorAll('.list-group-item').forEach(el => el.classList.remove('active'));
     currentContact = null;
     
-    let html = `<h5 class="mb-3 border-bottom pb-2">Global Search Results: "${escapeHtml(query)}"</h5>`;
-    
-    messages.forEach(msg => {
+    const cards = messages.map(msg => {
         const d = new Date(msg.date_ms);
         const dateStr = msg.readable_date || d.toLocaleString();
         
-        const displayContact = msg.contact_name 
-            ? `${escapeHtml(msg.contact_name)} <small class="text-muted fw-normal ms-1">(${escapeHtml(msg.normalized_address)})</small>` 
-            : escapeHtml(msg.normalized_address);
-        
-        let bodyHtml = escapeHtml(msg.body || '');
-        if (query) {
-            // Safe highlight
-            const regex = new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
-            bodyHtml = bodyHtml.replace(regex, '<mark>$1</mark>');
-        }
+        const displayContact = msg.contact_name
+            ? [` ${msg.contact_name} `, make('small', { className: 'text-muted fw-normal ms-1' }, `(${msg.normalized_address})`)]
+            : [` ${msg.normalized_address}`];
         
         const isIncoming = msg.source === 'sms' ? msg.type === 1 : msg.type === 1;
-        const icon = isIncoming ? '<i class="fas fa-arrow-down text-success"></i> Received' : '<i class="fas fa-arrow-up text-primary"></i> Sent';
+        const icon = isIncoming ? 'fas fa-arrow-down text-success' : 'fas fa-arrow-up text-primary';
         
-        html += `
-            <div class="card mb-2 border shadow-sm" style="cursor: pointer; transition: transform 0.2s;" tabindex="0" role="button" onmouseover="this.style.transform='translateY(-2px)'" onmouseout="this.style.transform='translateY(0)'" onfocus="this.style.transform='translateY(-2px)'" onblur="this.style.transform='translateY(0)'" onclick="loadGlobalResult('${msg.normalized_address}', '${msg.source}-${msg.id}')" onkeydown="if(event.key === 'Enter' || event.key === ' ') { event.preventDefault(); loadGlobalResult('${msg.normalized_address}', '${msg.source}-${msg.id}'); }">
-                <div class="card-body p-3">
-                    <div class="d-flex justify-content-between mb-1">
-                        <strong><i class="fas fa-user-circle text-muted me-1"></i> ${displayContact}</strong>
-                        <small class="text-muted">${dateStr}</small>
-                    </div>
-                    <div class="small text-muted mb-2">${icon}</div>
-                    <div class="message-bubble w-100 ${isIncoming ? 'incoming' : 'outgoing'}" style="max-width: 100%">
-                        ${bodyHtml}
-                    </div>
-                </div>
-            </div>
-        `;
+        const card = make('div', { className: 'card mb-2 border shadow-sm', style: 'cursor: pointer; transition: transform 0.2s;', tabIndex: 0 },
+            make('div', { className: 'card-body p-3' },
+                make('div', { className: 'd-flex justify-content-between mb-1' },
+                    make('strong', {}, make('i', { className: 'fas fa-user-circle text-muted me-1' }), ...displayContact),
+                    make('small', { className: 'text-muted' }, dateStr)),
+                make('div', { className: 'small text-muted mb-2' }, make('i', { className: icon }), isIncoming ? ' Received' : ' Sent'),
+                make('div', { className: `message-bubble w-100 ${isIncoming ? 'incoming' : 'outgoing'}`, style: 'max-width: 100%' },
+                    ...highlighted(msg.body || '', query))));
+        card.setAttribute('role', 'button');
+
+        const open = () => loadGlobalResult(msg.normalized_address, `${msg.source}-${msg.id}`);
+        card.addEventListener('click', open);
+        card.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                open();
+            }
+        });
+        const lift = () => { card.style.transform = 'translateY(-2px)'; };
+        const lower = () => { card.style.transform = 'translateY(0)'; };
+        card.addEventListener('mouseover', lift);
+        card.addEventListener('mouseout', lower);
+        card.addEventListener('focus', lift);
+        card.addEventListener('blur', lower);
+        return card;
     });
     
-    chatWindow.innerHTML = html;
+    chatWindow.replaceChildren(
+        make('h5', { className: 'mb-3 border-bottom pb-2' }, `Global Search Results: "${query}"`),
+        ...cards);
 }
 
-window.loadGlobalResult = async function(normalized_address, targetMsgId = null) {
+async function loadGlobalResult(normalizedAddress, targetMsgId) {
     globalSearchEl.value = '';
-    const item = document.querySelector(`[data-number="${normalized_address}"]`);
-    if (item && !targetMsgId) {
-        item.click();
-    } else {
-        await selectContact(normalized_address, targetMsgId);
-    }
-};
+    await selectContact(normalizedAddress, targetMsgId);
+}
 
 // ---- Messages Tab Rendering ----
 function renderContacts(contacts) {
@@ -195,12 +192,11 @@ function renderContacts(contacts) {
         li.setAttribute('role', 'button');
         li.setAttribute('tabindex', '0');
         li.dataset.address = c.normalized_address;
-        li.innerHTML = `
-            <div>
-                <div class="contact-name">${escapeHtml(c.display_name || 'Unknown')}</div>
-                <div class="contact-number">${escapeHtml(c.normalized_address)}</div>
-            </div>
-            <span class="contact-count">${c.message_count}</span>`;
+        li.append(
+            make('div', {},
+                make('div', { className: 'contact-name' }, c.display_name || 'Unknown'),
+                make('div', { className: 'contact-number' }, c.normalized_address)),
+            make('span', { className: 'contact-count' }, c.message_count));
         li.addEventListener('click', () => selectContact(c.normalized_address));
         li.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' || e.key === ' ') {
@@ -258,10 +254,7 @@ function renderMessages(messages, append = false, forceChunkSize = null) {
         }
 
         if (showDate) {
-            const div = document.createElement('div');
-            div.className = 'date-divider';
-            div.innerHTML = `<span>${dateStr}</span>`;
-            fragment.appendChild(div);
+            fragment.appendChild(make('div', { className: 'date-divider' }, make('span', {}, dateStr)));
         }
 
         const isIncoming = msg.type === 1;
@@ -284,15 +277,7 @@ function renderMessages(messages, append = false, forceChunkSize = null) {
         bubble.className = `message-bubble ${isIncoming ? 'incoming' : 'outgoing'} ${clusterCls}`;
 
         if (msg.body) {
-            const bodyEl = document.createElement('div');
-            let text = escapeHtml(msg.body);
-            const searchVal = conversationSearch.value.trim();
-            if (searchVal) {
-                const regex = new RegExp(`(${escapeRegExp(searchVal)})`, 'gi');
-                text = text.replace(regex, '<mark>$1</mark>');
-            }
-            bodyEl.innerHTML = text;
-            bubble.appendChild(bodyEl);
+            bubble.appendChild(make('div', {}, ...highlighted(msg.body, conversationSearch.value.trim())));
         }
 
         if (msg.has_media && msg.source === 'mms' && msg.media_parts && msg.media_parts.length > 0) {
@@ -301,7 +286,7 @@ function renderMessages(messages, append = false, forceChunkSize = null) {
             
             const btn = document.createElement('button');
             btn.className = 'btn btn-sm btn-outline-secondary';
-            btn.innerHTML = `<i class="fas fa-paperclip"></i> Load ${msg.media_parts.length} Attachment(s)`;
+            btn.append(make('i', { className: 'fas fa-paperclip' }), ` Load ${msg.media_parts.length} Attachment(s)`);
             
             btn.addEventListener('click', () => {
                 btn.style.display = 'none';
@@ -391,6 +376,14 @@ function escapeRegExp(string) {
     return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+// Returns the text in pieces for `make`, with each match of the search marked
+function highlighted(text, search) {
+    if (!search) return [text];
+    // Splitting on a group keeps the matches, at every second place
+    return text.split(new RegExp(`(${escapeRegExp(search)})`, 'gi'))
+        .map((piece, i) => i % 2 ? make('mark', {}, piece) : piece);
+}
+
 function renderCalls(calls) {
     callsWindow.innerHTML = '';
     if (calls.length === 0) {
@@ -410,16 +403,12 @@ function renderCalls(calls) {
         const info = typeMap[call.type] || typeMap[1];
         const duration = call.duration > 0 ? formatDuration(call.duration) : 'No answer';
 
-        const div = document.createElement('div');
-        div.className = 'call-item';
-        div.innerHTML = `
-            <div class="call-icon ${info.cls}"><i class="fas ${info.icon}"></i></div>
-            <div class="flex-grow-1">
-                <div style="font-weight:500; font-size:0.85rem;">${info.label}</div>
-                <div style="font-size:0.75rem; color:var(--text-secondary);">${call.readable_date || formatTimestamp(call.date_ms)}</div>
-            </div>
-            <div style="font-size:0.8rem; color:var(--text-secondary);">${duration}</div>`;
-        callsWindow.appendChild(div);
+        callsWindow.appendChild(make('div', { className: 'call-item' },
+            make('div', { className: `call-icon ${info.cls}` }, make('i', { className: `fas ${info.icon}` })),
+            make('div', { className: 'flex-grow-1' },
+                make('div', { style: 'font-weight:500; font-size:0.85rem;' }, info.label),
+                make('div', { style: 'font-size:0.75rem; color:var(--text-secondary);' }, call.readable_date || formatTimestamp(call.date_ms))),
+            make('div', { style: 'font-size:0.8rem; color:var(--text-secondary);' }, duration)));
     });
 }
 
@@ -799,10 +788,13 @@ function unloadDarkModeCSS() {
 }
 
 // ---- Utility ----
-function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text || '';
-    return div.innerHTML;
+// Builds an element with the given properties. Children that are text are always shown exactly as written
+// and can't become HTML, so use this to show anything from a backup, an account or a server.
+// Use innerHTML only for fixed markup.
+function make(tag, props, ...children) {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children.filter(child => child != null));
+    return node;
 }
 
 function formatTimestamp(ms) {
@@ -866,22 +858,12 @@ settingsModalEl.addEventListener('show.bs.modal', async () => {
         const res = await fetch(`${API_BASE}/stats`);
         if (res.ok) {
             const stats = await res.json();
-            statsContainer.innerHTML = `
-                <ul class="list-group">
-                    <li class="list-group-item d-flex justify-content-between align-items-center">
-                        Total Contacts
-                        <span class="badge bg-primary rounded-pill">${stats.total_contacts.toLocaleString()}</span>
-                    </li>
-                    <li class="list-group-item d-flex justify-content-between align-items-center">
-                        Total Messages (SMS + MMS)
-                        <span class="badge bg-primary rounded-pill">${(stats.total_sms + stats.total_mms).toLocaleString()}</span>
-                    </li>
-                    <li class="list-group-item d-flex justify-content-between align-items-center">
-                        Total Calls
-                        <span class="badge bg-primary rounded-pill">${stats.total_calls.toLocaleString()}</span>
-                    </li>
-                </ul>
-            `;
+            const row = (label, count) => make('li', { className: 'list-group-item d-flex justify-content-between align-items-center' },
+                label, make('span', { className: 'badge bg-primary rounded-pill' }, count.toLocaleString()));
+            statsContainer.replaceChildren(make('ul', { className: 'list-group' },
+                row('Total Contacts', stats.total_contacts),
+                row('Total Messages (SMS + MMS)', stats.total_sms + stats.total_mms),
+                row('Total Calls', stats.total_calls)));
         } else {
             statsContainer.innerHTML = '<p class="text-danger">Failed to load statistics.</p>';
         }
@@ -1000,10 +982,10 @@ document.getElementById('btn-test-notification')?.addEventListener('click', asyn
             resultDiv.innerHTML = '<span class="text-success"><i class="fas fa-check"></i> Notification sent!</span>';
         } else {
             const data = await res.json();
-            resultDiv.innerHTML = `<span class="text-danger"><i class="fas fa-times"></i> ${data.detail || 'Failed to send'}</span>`;
+            resultDiv.replaceChildren(make('span', { className: 'text-danger' }, make('i', { className: 'fas fa-times' }), ` ${data.detail || 'Failed to send'}`));
         }
     } catch (e) {
-        resultDiv.innerHTML = `<span class="text-danger"><i class="fas fa-times"></i> ${e.message}</span>`;
+        resultDiv.replaceChildren(make('span', { className: 'text-danger' }, make('i', { className: 'fas fa-times' }), ` ${e.message}`));
     }
 });
 
@@ -1074,20 +1056,16 @@ async function loadTokens() {
             }
             list.innerHTML = '';
             tokens.forEach(t => {
-                const li = document.createElement('li');
-                li.className = 'list-group-item d-flex justify-content-between align-items-center';
                 const date = new Date(t.created_at).toLocaleString();
-                const badge = t.is_global ? '<span class="badge bg-danger ms-2">Global</span>' : '';
-                const desc = t.description ? `<div class="small text-muted mb-1">${escapeHtml(t.description)}</div>` : '';
-                li.innerHTML = `
-                    <div>
-                        <strong>Token ID: ${t.id}</strong> ${badge}
-                        ${desc}
-                        <div class="small text-muted">Created: ${date}</div>
-                    </div>
-                    <button class="btn btn-sm btn-outline-danger" onclick="revokeToken('${t.id}')">Revoke</button>
-                `;
-                list.appendChild(li);
+                const revokeBtn = make('button', { className: 'btn btn-sm btn-outline-danger' }, 'Revoke');
+                revokeBtn.addEventListener('click', () => revokeToken(t.id));
+                list.appendChild(make('li', { className: 'list-group-item d-flex justify-content-between align-items-center' },
+                    make('div', {},
+                        make('strong', {}, `Token ID: ${t.id}`), ' ',
+                        t.is_global ? make('span', { className: 'badge bg-danger ms-2' }, 'Global') : null,
+                        t.description ? make('div', { className: 'small text-muted mb-1' }, t.description) : null,
+                        make('div', { className: 'small text-muted' }, `Created: ${date}`)),
+                    revokeBtn));
             });
         }
     } catch (e) {
@@ -1299,19 +1277,14 @@ async function loadUsers() {
         
         tbody.innerHTML = '';
         for (const u of users) {
-            const tr = document.createElement('tr');
-            tr.innerHTML = `
-                <td class="user-name"></td>
-                <td><span class="user-role badge ${u.role === 'admin' ? 'bg-danger' : 'bg-primary'}"></span></td>
-                <td class="text-end">
-                    <button class="btn btn-sm btn-outline-danger btn-delete-user" data-id="${u.id}" title="Delete user"><i class="fas fa-trash" aria-hidden="true"></i></button>
-                </td>
-            `;
-            // Set as text, not HTML: usernames can come from an external login provider
-            tr.querySelector('.user-name').textContent = u.username;
-            tr.querySelector('.user-role').textContent = u.role;
-            tr.querySelector('.btn-delete-user').setAttribute('aria-label', `Delete user ${u.username}`);
-            tbody.appendChild(tr);
+            const deleteBtn = make('button', { className: 'btn btn-sm btn-outline-danger btn-delete-user', title: 'Delete user' },
+                make('i', { className: 'fas fa-trash', ariaHidden: 'true' }));
+            deleteBtn.dataset.id = u.id;
+            deleteBtn.setAttribute('aria-label', `Delete user ${u.username}`);
+            tbody.appendChild(make('tr', {},
+                make('td', { className: 'user-name' }, u.username),
+                make('td', {}, make('span', { className: `user-role badge ${u.role === 'admin' ? 'bg-danger' : 'bg-primary'}` }, u.role)),
+                make('td', { className: 'text-end' }, deleteBtn)));
         }
         
         document.querySelectorAll('.btn-delete-user').forEach(btn => {

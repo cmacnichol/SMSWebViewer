@@ -307,6 +307,14 @@ async def get_mms_media(
     return Response(content=part.data, media_type=part.content_type)
 
 
+def _csv_cell(text: Optional[str]) -> Optional[str]:
+    """Keep spreadsheets from running a cell as a formula, by putting an apostrophe in front.
+
+    Phone numbers start with "+" and get one too. Without it Excel shows them as 1.42E+10.
+    """
+    return f"'{text}" if text and text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
+
+
 @router.get("/export/csv/{normalized_address}")
 async def export_csv(
     normalized_address: str,
@@ -353,15 +361,18 @@ async def export_csv(
     rows.sort(key=lambda r: r["date_ms"])
 
     output = io.StringIO()
-    writer = csv.writer(output)
+    # Quoted, or a spreadsheet that also splits at semicolons or tabs could start a formula inside a message
+    writer = csv.writer(output, quoting=csv.QUOTE_ALL)
     writer.writerow(["Name", "Phone", "Date", "Type", "Source", "Message"])
     for row in rows:
-        writer.writerow([row["name"], row["phone"], row["date"], row["type"], row["source"], row["message"]])
+        cells = [row["name"], row["phone"], row["date"], row["type"], row["source"], row["message"]]
+        writer.writerow([_csv_cell(cell) for cell in cells])
 
     logger.info(f"User {current_user.username} initiated CSV export for contact {normalized_address}")
 
     return Response(
-        content=output.getvalue(), media_type="text/csv",
+        # Excel needs the byte order mark that utf-8-sig adds, or it garbles emoji and accents
+        content=output.getvalue().encode("utf-8-sig"), media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="conversation_{normalized_address}.csv"'},
     )
 

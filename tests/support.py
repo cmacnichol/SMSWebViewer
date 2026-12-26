@@ -5,6 +5,7 @@ import json
 import logging
 import threading
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import httpx
@@ -84,6 +85,19 @@ def import_backup(client: httpx.Client, filename: str) -> dict:
         "/api/upload",
         files={"file": (filename, (BACKUPS / filename).read_bytes(), "text/xml")},
         data={"file_type": "calls" if "calls" in filename else "sms"},
+    )
+    return checked(response).json()
+
+
+def import_record(client: httpx.Client, kind: str, **attributes: str) -> dict:
+    """Upload a backup with a single "sms" or "call" in it, for tests that need unusual text."""
+    is_call = kind == "call"
+    backup = ET.Element("calls" if is_call else "smses")
+    ET.SubElement(backup, kind, attributes)
+    response = client.post(
+        "/api/upload",
+        files={"file": ("made-up.xml", ET.tostring(backup), "text/xml")},
+        data={"file_type": "calls" if is_call else "sms"},
     )
     return checked(response).json()
 

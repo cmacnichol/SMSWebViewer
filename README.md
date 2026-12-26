@@ -78,7 +78,7 @@ Then run `docker-compose up -d`. The worker starts once the web app is healthy, 
 - **Fast, Deduplicated Ingestion** - Uses a normalized SQLite database to deduplicate messages and calls based on content hashes. Works seamlessly with multi-GB backups.
 - **Global Full-Text Search** - Instantly search for keywords across all your contacts and conversations simultaneously. Clicking any search result instantly jumps you directly to its original context in the chat thread.
 - **Manual XML Imports** - Easily upload XML files directly from the web interface if you don't want to use Google Drive sync.
-- **Export Capabilities** - Export conversations to CSV, JSON, or beautifully formatted PDFs.
+- **Export Capabilities** - Export conversations to CSV, JSON, or beautifully formatted PDFs. In a CSV, text that a spreadsheet could run as a formula, including any phone number that starts with `+`, has an apostrophe (`'`) in front.
 - **Multi-User Management** - Support for multiple users with configurable permission levels, role-based access control, and password authentication (can be disabled via `AUTH_MODE=NONE`).
 - **AI-Ready (MCP Enabled)** - Built with an integrated Model Context Protocol (FastMCP) server to expose your database to external AI agents securely. Generate personal API tokens directly from the UI.
 - **Full Privacy** - No telemetry. Operates entirely on your local machine using your own Google API credentials.
@@ -324,7 +324,7 @@ Available Tools:
 
 The tests start the real app with a temporary database and a made-up backup. They never use your `data` folder, your `.env` file or any outside service.
 
-You need Python 3.11. Install the packages once from the repository folder, ideally in a virtual environment:
+You need Python 3.11 and Google Chrome, which some tests use to check the page. Install the packages once from the repository folder, ideally in a virtual environment:
 
 ```bash
 pip install -r requirements-test.txt
