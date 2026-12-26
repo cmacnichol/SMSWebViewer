@@ -139,7 +139,7 @@ class GoogleStandIn(http.server.ThreadingHTTPServer):
             name = url.path.rpartition("/")[2]
             first_byte = int(self.headers.get("Range", "bytes=0-").removeprefix("bytes=").split("-")[0])
             self._received("list" if query else f"more of {name}" if first_byte else name)
-            if name == "saving":  # not something Google does, see sync_process.py
+            if name in ("saving", "saved"):  # not something Google does, see sync_process.py
                 return self._answer(200, "")
             if self.headers["Authorization"].removeprefix("Bearer ") not in google.access_tokens:
                 error = {"message": "Invalid Credentials", "domain": "global", "reason": "authError"}

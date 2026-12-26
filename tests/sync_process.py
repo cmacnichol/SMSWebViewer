@@ -1,6 +1,6 @@
 """Runs the real web app or worker in a process of its own, so that a test can kill it during a sync.
 
-    python -m tests.sync_process web|worker
+    python -m tests.sync_process web|worker [messages per batch]
 
 Google is the stand-in at the address in GOOGLE, and nothing else can be reached except the database. Whatever
 the app stores in /tmp goes to the temporary folder of the environment.
@@ -39,10 +39,21 @@ def path_in_temporary_folder(path):
 
 
 async def wait_while_saving(session, *args):
-    """Save the picture messages, then ask the stand-in, which can let a test do something at that moment."""
+    """Before a batch is committed, ask the stand-in, which can let a test do something at that moment."""
     count = await save_mms(session, *args)
-    await asyncio.to_thread(lambda: urllib.request.urlopen(f"{GOOGLE.url}/saving").read())
+    await ask_stand_in("saving")
     return count
+
+
+async def wait_when_saved(self, **stats):
+    """The same between two batches."""
+    await show_progress(self, **stats)
+    if stats.get("processed"):
+        await ask_stand_in("saved")
+
+
+async def ask_stand_in(moment):
+    await asyncio.to_thread(lambda: urllib.request.urlopen(f"{GOOGLE.url}/{moment}").read())
 
 
 class Server(uvicorn.Server):
@@ -58,6 +69,11 @@ gdrive.Path = path_in_temporary_folder
 sync_lock.SERVER_START_SECONDS = 0
 save_mms = pipeline.bulk_insert_mms
 pipeline.bulk_insert_mms = wait_while_saving
+show_progress = pipeline.Progress.show
+pipeline.Progress.show = wait_when_saved
+if len(sys.argv) > 2:
+    pipeline.BATCH_RECORDS = int(sys.argv[2])
+    pipeline.SAVE_PROGRESS_SECONDS = 0
 
 if sys.argv[1] == "web":
     from app.main import app

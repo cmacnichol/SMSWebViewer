@@ -5,6 +5,7 @@ sent. test_notifications.py covers the sending.
 """
 
 import asyncio
+import contextlib
 import gc
 import logging
 import os
@@ -89,7 +90,7 @@ def _connected(client):
 
 async def _finished():
     """Wait until no sync is running and no progress or alert is on its way."""
-    names = ("run_ingestion_pipeline", "_save_progress", "send_notification", "record")
+    names = ("_sync_and_release", "show", "send_notification", "record")
     while tasks := [task for task in asyncio.all_tasks() if task.get_coro().__name__ in names]:
         await asyncio.wait(tasks)
 
@@ -297,9 +298,16 @@ def test_alerts_that_are_turned_on_later(live_app, user, google, alerts, off):
     assert len(alerts) == 1
 
 
+@pytest.fixture
+def lost_locks(monkeypatch):
+    """Several syncs of one user can run at once. That is only possible when the connection that holds a lock breaks."""
+    monkeypatch.setattr(pipeline, "sync_lock", lambda user_id: contextlib.nullcontext())
+
+
+@pytest.mark.usefixtures("lost_locks")
 @pytest.mark.parametrize("expired", [True, False])
 def test_syncs_that_fail_at_the_same_time_give_one_alert(live_app, user, google, alerts, expired):
-    """As when Sync Now is used while the worker is syncing. Both only have the database to agree with each other."""
+    """They only have the database to agree with each other."""
     answer_now = google.hold()
     if expired:
         google.logins.clear()
@@ -431,6 +439,7 @@ async def _saved_status(user_id):
         return await session.scalar(select(AppConfig.last_sync_status).where(AppConfig.user_id == user_id))
 
 
+@pytest.mark.usefixtures("lost_locks")
 def test_an_earlier_sync_does_not_end_a_later_one(live_app, user, google, alerts):
     first = google.hold()
     checked(user.post("/api/sync"))
@@ -452,7 +461,7 @@ def test_an_earlier_sync_does_not_end_a_later_one(live_app, user, google, alerts
 
 
 async def _one_sync_left():
-    while len([task for task in asyncio.all_tasks() if task.get_coro().__name__ == "run_ingestion_pipeline"]) > 1:
+    while len([task for task in asyncio.all_tasks() if task.get_coro().__name__ == "_sync_and_release"]) > 1:
         await asyncio.sleep(0.01)
 
 
@@ -511,7 +520,9 @@ def test_a_failure_is_logged_once(live_app, user, google, caplog):
 @pytest.mark.skipif(engine.dialect.name == "sqlite", reason="SQLite has no connection that can break")
 def test_a_sync_takes_its_lock_again_when_the_connection_breaks(live_app, user, google, monkeypatch):
     monkeypatch.setattr(sync_lock, "CHECK_SECONDS", 0.05)
-    locks = f"FROM pg_locks WHERE locktype = 'advisory' AND classid = {sync_lock.POSTGRES_LOCK_ID}"
+    # Other test runs can use the same server
+    this_database = "(SELECT oid FROM pg_database WHERE datname = current_database())"
+    locks = f"FROM pg_locks WHERE classid = {sync_lock.POSTGRES_LOCK_ID} AND database = {this_database}"
 
     async def query(sql):
         async with engine.connect() as connection:
@@ -649,6 +660,30 @@ def test_a_schedule_waits_after_the_login_expired(live_app, user, google, alerts
     connect_drive(user)
     assert _check_schedules(live_app, scheduler) - datetime.now(timezone.utc) <= timedelta(minutes=5)
     _reach_the_scheduled_time(live_app, scheduler)
+    assert _status(user) == ("success", "")
+
+
+def test_a_schedule_skips_a_run_while_something_else_is_importing(live_app, user, google, alerts, scheduler):
+    _save_settings(user, sync_schedule="0 2 * * *")
+    _drive_is_broken(google)
+    assert _sync(live_app, user)[0] == "error"
+    _works(google)
+    alerts.clear()
+    _check_schedules(live_app, scheduler)
+
+    google.requests.clear()
+    answer_now = google.hold()
+    checked(user.post("/api/sync"))
+    google.wait_for_requests(1)
+    before = get_json(user, "/api/sync/status")
+    assert before["status"] == "running"
+    _reach_the_scheduled_time(live_app, scheduler)
+    assert get_json(user, "/api/sync/status") == before
+    assert (google.requests, alerts) == (["list"], [])
+
+    google.answer_new_requests()
+    answer_now.set()
+    live_app.run(_finished())
     assert _status(user) == ("success", "")
 
 

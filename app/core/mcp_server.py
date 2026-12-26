@@ -353,6 +353,8 @@ async def get_database_stats() -> dict:
             s = await get_sync_status(mcp_user_id.get())
             if s.get("timestamp"):
                 sync_state = f"Synced at {s['timestamp']} ({s['status']})"
+                if s["status"] == "running":
+                    sync_state = f"An import that started at {s['timestamp']} is still running"
                 if s["status"] == "error":
                     sync_state = f"The sync at {s['timestamp']} failed: {s['error']}"
 
@@ -461,12 +463,16 @@ async def get_communication_frequency(normalized_number: str) -> dict:
 @mcp.tool()
 async def trigger_background_sync() -> str:
     """Triggers an immediate background sync with Google Drive to pull the latest backups."""
+    from app.core.sync_lock import AlreadyImporting
     from app.services.pipeline import start_sync
 
     uid = mcp_user_id.get()
     if not uid:
         return "Error: Cannot trigger background sync with a global token. A user token is required."
         
-    start_sync(uid)
+    try:
+        await start_sync(uid)
+    except AlreadyImporting:
+        return "No sync was started, because another import of this user's messages is still running. Use get_database_stats to see when it has finished, and then try again if you still need to."
 
     return "Background sync pipeline has been triggered. Please wait a few minutes for it to complete, and then query the database or use get_database_stats to check the sync_status."

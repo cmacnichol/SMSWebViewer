@@ -97,7 +97,7 @@ The standalone Docker Compose setup uses a bind mount to persist your local SQLi
 - Host path: `./data`
 - Container path: `/data`
 
-Inside this folder, the application will create `smsviewer.db` (your messages and calls). The empty files beside it whose names contain `lock` let the web app and the worker take turns and tell whether a sync is running. Don't delete them while the app is running. If using Docker Swarm and PostgreSQL, state is fully externalized and this folder is not required.
+Inside this folder, the application will create `smsviewer.db` (your messages and calls). The empty files beside it whose names contain `lock` let the web app and the worker take turns, and make sure that each user has only one import running. Don't delete them while the app is running. If using Docker Swarm and PostgreSQL, state is fully externalized and this folder is not required.
 
 ## Google Cloud Platform (GCP) Setup
 
@@ -138,7 +138,7 @@ You can configure the application by passing environment variables either via an
 - `DATABASE_URL` - Connection string for the database (default: `sqlite+aiosqlite:////data/smsviewer.db`). Useful if you wish to connect to an external PostgreSQL database instead of the embedded SQLite.
 - `APP_HOST` - The host IP the web server binds to (default: `0.0.0.0`).
 - `APP_PORT` - The internal port the web server listens on (default: `8000`).
-- `MAX_UPLOAD_GB` - The largest backup that can be uploaded from the web page, in GB (default: `4`). It doesn't affect Google Drive sync. While a file arrives, it needs as much free space in the container's `/tmp` folder. Importing it then needs memory for all its pictures and other attachments at once, so check that you have enough before you raise the limit. If you use a reverse proxy, it may have a lower limit of its own, such as `client_max_body_size` in Nginx.
+- `MAX_UPLOAD_GB` - The largest backup that can be uploaded from the web page, in GB (default: `4`). It doesn't affect Google Drive sync. While a file arrives, it needs as much free space in the container's `/tmp` folder. Importing a large backup needs hardly more memory than importing a small one. If you use a reverse proxy, it may have a lower limit of its own, such as `client_max_body_size` in Nginx.
 - `OAUTH_REDIRECT_URI` - The callback URI for Google OAuth. Must exactly match your GCP setting (default: `http://localhost:8000/api/auth/callback`).
 - `DEFAULT_COUNTRY_CODE` - The two-letter ISO country code used for normalizing phone numbers (default: `US`). Set it before your first import, and give the web app and the worker the same value. If the value differs or changes later, messages you already have can be stored a second time under a different number.
 - `TZ` - The time zone for sync schedules, such as `Europe/London` or `America/New_York` (default: `UTC`). Set it on the worker. With the default, "Daily at 2 AM" means 2 AM UTC.
@@ -234,7 +234,9 @@ When running SMS Web Viewer in a production environment (like Docker Swarm), the
 
 Scheduled syncs are paused while Google Drive isn't connected, because your Google login expired or because you disconnected it. Once you reconnect, they go on with the same schedule and folder.
 
-If the app or the worker is restarted or updated during a sync, the page says that the sync was interrupted. Click **Sync Now** or wait for the next scheduled sync. Nothing is missed or stored twice.
+Each user has one import at a time, which is either a sync or an upload. While it runs, the page shows how far it is, **Sync Now** and **Upload XML** tell you to wait, and a scheduled sync skips its turn. Others can go on using the app, and import their own backups.
+
+If the app or the worker is restarted or updated during a sync, the page says that the sync was interrupted. Click **Sync Now** or wait for the next scheduled sync. If it happens during an upload, upload the file again. In both cases, the messages that were already saved stay, and nothing is missed or stored twice.
 
 ## Notifications
 

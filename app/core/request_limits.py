@@ -6,6 +6,7 @@ of an endpoint that has form or JSON parameters. The limits are therefore applie
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import HTTPException, Request
@@ -65,27 +66,31 @@ class RequestSizeLimit:
         await self.app(scope, limited_receive, send)
 
 
-async def _arriving_data(request: Request):
+async def _arriving_data(request: Request, show_progress: Callable[..., Awaitable[None]]):
     """Gives up on a sender that went away without closing the connection, such as a phone losing its signal."""
     stream = request.stream()
+    announced, received = int(request.headers.get("content-length", 0)), 0
     while True:
+        # Without an announced size, the page can only show that the file is arriving
+        await show_progress(uploading=min(received * 100 // announced, 100) if announced else 0)
         async with asyncio.timeout(UPLOAD_STALL_SECONDS):
             chunk = await anext(stream, None)
         if chunk is None:
             return
+        received += len(chunk)
         yield chunk
 
 
 @asynccontextmanager
-async def receive_backup(request: Request):
+async def receive_backup(request: Request, show_progress: Callable[..., Awaitable[None]]):
     """Store the uploaded file, give it and the form's file type to the caller, then delete the file.
 
-    The caller must have checked the login already.
+    The caller must have checked the login already. `show_progress` is called with the percentage that has arrived.
     """
     if not request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
         raise HTTPException(422, "Send the backup as a form with the fields file and file_type.")
 
-    parser = MultiPartParser(request.headers, _arriving_data(request), max_files=1, max_fields=10)
+    parser = MultiPartParser(request.headers, _arriving_data(request, show_progress), max_files=1, max_fields=10)
     try:
         try:
             form = await parser.parse()
