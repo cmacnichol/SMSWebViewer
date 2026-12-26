@@ -1,7 +1,7 @@
 """One user can't see another user's messages.
 
-The two users import different backups, because a second user importing the same one gets nothing
-until #35 is done. Ada is in both, so sharing a contact must not mix their conversations.
+The two users import different backups, so anything that leaks can be told apart. Ada is in both, so
+sharing a contact must not mix their conversations. test_shared_backup.py covers importing the same one.
 """
 
 import pytest

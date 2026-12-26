@@ -21,7 +21,7 @@ async def bulk_upsert(
     records: list[dict],
     batch_size: int = 500,
 ) -> dict[str, int]:
-    """Insert records with ON CONFLICT (hash) DO NOTHING. Processes in batches.
+    """Insert records with ON CONFLICT (user_id, hash) DO NOTHING. Processes in batches.
 
     Returns the id of each row inserted here, by hash. Rows that were already there, or that another
     import inserted first, are left out.
@@ -42,13 +42,13 @@ async def bulk_upsert(
             stmt = (
                 sqlite_insert(model)
                 .values(batch)
-                .on_conflict_do_nothing(index_elements=["hash"])
+                .on_conflict_do_nothing(index_elements=["user_id", "hash"])
             )
         else:
             stmt = (
                 pg_insert(model)
                 .values(batch)
-                .on_conflict_do_nothing(index_elements=["hash"])
+                .on_conflict_do_nothing(index_elements=["user_id", "hash"])
             )
         result = await session.execute(stmt.returning(model.hash, model.id))
         inserted.update({row.hash: row.id for row in result})
@@ -66,6 +66,7 @@ async def bulk_insert_sms(session: AsyncSession, records: list[dict]) -> int:
 async def bulk_insert_mms(
     session: AsyncSession,
     records: list[dict],
+    user_id: str,
     parts_map: list[tuple[str, list[dict]]] | None = None,
 ) -> int:
     """Insert MMS records with deduplication, then insert associated parts."""
@@ -78,7 +79,7 @@ async def bulk_insert_mms(
     for i in range(0, len(all_hashes), 500):
         batch_hashes = all_hashes[i : i + 500]
         result = await session.execute(
-            select(MMS.hash).where(MMS.hash.in_(batch_hashes))
+            select(MMS.hash).where(MMS.user_id == user_id, MMS.hash.in_(batch_hashes))
         )
         existing_hashes.update(result.scalars().all())
 

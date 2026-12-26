@@ -65,9 +65,13 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata)
+    # The whole upgrade is one transaction, so an interrupted one leaves nothing behind and can start again
+    context.configure(connection=connection, target_metadata=target_metadata, transactional_ddl=True)
 
     with context.begin_transaction():
+        if connection.dialect.name == "sqlite":
+            # Without this, SQLite's driver saves each step as it finishes
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
         context.run_migrations()
 
 

@@ -92,7 +92,7 @@ def _work_outside_the_repo():
 
 
 @contextlib.contextmanager
-def _temporary_postgres_database():
+def _temporary_postgres_database(name=TEST_DATABASE_NAME):
     async def execute(sql):
         server = POSTGRES_SERVER.set(drivername="postgresql").render_as_string(hide_password=False)
         connection = await asyncpg.connect(server)
@@ -101,11 +101,11 @@ def _temporary_postgres_database():
         finally:
             await connection.close()
 
-    asyncio.run(execute(f"CREATE DATABASE {TEST_DATABASE_NAME}"))
+    asyncio.run(execute(f"CREATE DATABASE {name}"))
     try:
         yield
     finally:
-        asyncio.run(execute(f"DROP DATABASE {TEST_DATABASE_NAME} WITH (FORCE)"))
+        asyncio.run(execute(f"DROP DATABASE {name} WITH (FORCE)"))
 
 
 def _path_in_sandbox(path):
