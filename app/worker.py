@@ -23,7 +23,9 @@ async def sync_schedules_from_db():
     active_users = set()
     
     for config in configs:
-        if not config.user_id:
+        # Without a Google login the schedule is paused: its job is removed below, and added again after
+        # the user reconnects. A new job starts at the next scheduled time, so nothing is caught up on.
+        if not config.user_id or not config.gdrive_refresh_token:
             continue
             
         active_users.add(config.user_id)
@@ -45,6 +47,7 @@ async def sync_schedules_from_db():
                     run_ingestion_pipeline,
                     trigger=trigger,
                     args=[config.user_id],
+                    kwargs={"scheduled": True},
                     id=job_id,
                     replace_existing=True,
                     misfire_grace_time=3600,
@@ -53,7 +56,7 @@ async def sync_schedules_from_db():
             except Exception as e:
                 logger.error(f"Failed to setup scheduler for {config.user_id}: {e}")
                 
-    # Remove jobs for users that no longer have configs
+    # Remove jobs for users that no longer have configs, or a Google login
     for user_id in list(_current_schedules.keys()):
         if user_id not in active_users:
             job_id = f"ingestion_pipeline_{user_id}"

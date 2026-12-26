@@ -1,16 +1,22 @@
-"""Google Drive download service using OAuth2 credentials."""
+"""Google Drive access, with each user's own Google login."""
 
 import asyncio
-from datetime import timezone
+from collections.abc import Callable
+from datetime import datetime, timezone
+import http.client
 import logging
 from pathlib import Path
+import socket
+import ssl
+from typing import Any
 
+import httplib2
+from google.auth.exceptions import RefreshError, TransportError
 from google.oauth2.credentials import Credentials
-from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, update
 
 from app.core.config import get_settings
 from app.core.database import async_session_maker
@@ -21,16 +27,78 @@ logger = logging.getLogger(__name__)
 
 SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
 
+NOT_CONNECTED = "Google Drive isn't connected. Connect it in Settings."
+LOGIN_EXPIRED = "Your Google login has expired or was withdrawn. Reconnect Google Drive in Settings."
+NO_FOLDER = "No Google Drive folder is chosen. Choose one in Settings."
 
-async def get_credentials(session: AsyncSession, user_id: str) -> Credentials:
-    """Get and automatically refresh OAuth credentials from the database for a specific user."""
-    stmt = select(AppConfig).where(AppConfig.user_id == user_id)
-    config = (await session.execute(stmt)).scalar_one_or_none()
+NO_CONNECTION = (
+    TransportError,
+    httplib2.HttpLib2Error,
+    http.client.HTTPException,
+    ConnectionError,
+    TimeoutError,
+    socket.gaierror,
+    ssl.SSLError,
+)
 
+
+class DriveProblem(Exception):
+    """Why Google Drive can't be used, in words for the user.
+
+    The same problem always has the same text, so that it is recognised when it happens again. The text
+    never repeats what Google or its library said, which can differ each time.
+    """
+
+
+class NeedsSetup(DriveProblem):
+    """The user has to change something in Settings first. This needs no alert, or has already had one."""
+
+
+def _google_code(error: RefreshError | HttpError) -> str | None:
+    """Google's own short name for an error, such as invalid_grant or accessNotConfigured."""
+    if isinstance(error, RefreshError):
+        answer = error.args[1] if len(error.args) > 1 else None  # missing if Google didn't answer with JSON
+        code = answer.get("error") if isinstance(answer, dict) else None
+    else:
+        details = error.error_details if isinstance(error.error_details, list) else []
+        code = next((detail["reason"] for detail in details if isinstance(detail, dict) and "reason" in detail), None)
+    return code if isinstance(code, str) else None
+
+
+def _describe(error: Exception) -> str:
+    code = _google_code(error) if isinstance(error, (RefreshError, HttpError)) else None
+    if isinstance(error, HttpError):
+        advice = (
+            "Check in Settings that the chosen folder still exists."
+            if error.status_code == 404
+            else "The app's log has the details."
+        )
+        return f"Google Drive answered with error {error.status_code}{f' ({code})' if code else ''}. {advice}"
+    if isinstance(error, RefreshError) and code and not error.retryable:
+        return (
+            f"Google refused to renew the login ({code}). The owner of this app should check GCP_CLIENT_ID and "
+            "GCP_CLIENT_SECRET for both the web app and the worker. If they are right, reconnect Google Drive in Settings."
+        )
+    if isinstance(error, RefreshError):
+        return "Google couldn't renew the login because of a problem on its side. Try again later."
+    return "Google can't be reached. Check the internet connection of the computer the app runs on."
+
+
+async def use_drive(user_id: str, work: Callable[[Any], Any]) -> Any:
+    """Call `work` with the user's Google Drive, and return what it returns.
+
+    This is the only place that decides what a problem with Google means. `work` runs in a thread, because
+    Google's library makes everything else wait until Google has answered. That includes renewing the login,
+    which the library does by itself when it is needed.
+    """
+    async with async_session_maker() as session:
+        stmt = select(AppConfig).where(AppConfig.user_id == user_id)
+        config = (await session.execute(stmt)).scalar_one_or_none()
     if not config or not config.gdrive_refresh_token:
-        raise ValueError(f"Google Drive is not connected for user {user_id}.")
+        raise NeedsSetup(NOT_CONNECTED)
 
     settings = get_settings()
+    expiry = config.gdrive_token_expiry
     creds = Credentials(
         token=config.gdrive_access_token,
         refresh_token=config.gdrive_refresh_token,
@@ -38,39 +106,63 @@ async def get_credentials(session: AsyncSession, user_id: str) -> Credentials:
         client_id=settings.GCP_CLIENT_ID,
         client_secret=settings.GCP_CLIENT_SECRET,
         scopes=SCOPES,
+        # The library wants UTC without a time zone
+        expiry=datetime.fromtimestamp(expiry, timezone.utc).replace(tzinfo=None) if expiry else None,
     )
+    # The user can disconnect or reconnect while this runs, and then the saved login is no longer this one
+    this_login = (AppConfig.user_id == user_id, AppConfig.gdrive_refresh_token == config.gdrive_refresh_token)
 
-    if not creds.valid:
-        logger.info(f"Refreshing Google Drive access token for user {user_id}...")
-        try:
-            creds.refresh(Request())
-            config.gdrive_access_token = creds.token
-            if creds.expiry:
-                config.gdrive_token_expiry = creds.expiry.replace(
-                    tzinfo=timezone.utc
-                ).timestamp()
-            await session.commit()
-        except Exception as e:
-            from google.auth.exceptions import RefreshError
-            if isinstance(e, RefreshError):
-                logger.error(f"Google Drive token expired or revoked for user {user_id}: {e}")
-                # Clear tokens so the UI sees it as disconnected
-                config.gdrive_refresh_token = None
-                config.gdrive_access_token = None
-                await session.commit()
-                
-                # Send notification if configured
-                if getattr(config, 'notify_on_failure', False) and getattr(config, 'notification_urls', None):
-                    notify_in_background(
-                        title="SMS Web Viewer - Action Required",
-                        body="Your Google Drive authentication token has expired. Please log in to the web interface and re-authenticate.",
-                        notification_urls=config.notification_urls
-                    )
-                raise ValueError("Google Drive authentication token expired. Please re-authenticate.")
-            else:
-                raise
+    try:
+        return await asyncio.to_thread(
+            lambda: work(build("drive", "v3", credentials=creds, cache_discovery=False))
+        )
+    except (RefreshError, HttpError, *NO_CONNECTION) as error:
+        # Only this code is about the user's login. Others are about the app's own keys or a problem at Google.
+        if isinstance(error, RefreshError) and _google_code(error) == "invalid_grant":
+            if await _forget_login(user_id, this_login):
+                raise NeedsSetup(LOGIN_EXPIRED) from error
+            raise DriveProblem(LOGIN_EXPIRED) from error
+        raise DriveProblem(_describe(error)) from error
+    finally:
+        if creds.token != config.gdrive_access_token:
+            await _save_renewed_login(this_login, creds)
 
-    return creds
+
+async def _forget_login(user_id: str, this_login: tuple) -> bool:
+    """Disconnect a login that Google no longer accepts, and alert the user.
+
+    Returns False if there was nothing to do, because the user has already disconnected or reconnected, or
+    because another sync has just done this.
+    """
+    async with async_session_maker() as session:
+        forgotten = await session.execute(
+            update(AppConfig)
+            .where(*this_login)
+            .values(gdrive_refresh_token=None, gdrive_access_token=None, gdrive_token_expiry=None)
+        )
+        if not forgotten.rowcount:
+            return False
+        config = (await session.execute(select(AppConfig).where(AppConfig.user_id == user_id))).scalar_one()
+        await session.commit()
+
+    logger.warning(f"The Google login of user {user_id} has expired or was withdrawn. Disconnected Google Drive.")
+    if config.notify_on_failure:
+        notify_in_background(
+            title="SMS Web Viewer - Action Required",
+            body="Your Google login has expired or was withdrawn, so scheduled syncs are paused. "
+            "Open SMS Web Viewer and reconnect Google Drive in Settings.",
+            notification_urls=config.notification_urls,
+        )
+    return True
+
+
+async def _save_renewed_login(this_login: tuple, creds: Credentials) -> None:
+    async with async_session_maker() as session:
+        expiry = creds.expiry.replace(tzinfo=timezone.utc).timestamp() if creds.expiry else None
+        await session.execute(
+            update(AppConfig).where(*this_login).values(gdrive_access_token=creds.token, gdrive_token_expiry=expiry)
+        )
+        await session.commit()
 
 
 def _resolve_newest_file(service, folder_id: str, is_calls: bool) -> str:
@@ -142,21 +234,14 @@ async def download_xml(is_calls: bool = False, last_modified: str | None = None,
 
     dest = Path(f"/tmp/{user_id}_{'calls' if is_calls else 'sms'}_backup.xml")
 
-    # Use a short-lived DB session to get credentials and folder ID
     async with async_session_maker() as session:
-        creds = await get_credentials(session, user_id)
-        
         stmt = select(AppConfig).where(AppConfig.user_id == user_id)
         config = (await session.execute(stmt)).scalar_one_or_none()
         if not config or not config.gdrive_sync_folder_id:
-            raise ValueError("No sync folder selected in Google Drive settings.")
+            raise NeedsSetup(NO_FOLDER)
         folder_id = config.gdrive_sync_folder_id
 
-    loop = asyncio.get_running_loop()
-
-    # Run synchronous Google API calls in a thread
-    def _sync_download():
-        service = build("drive", "v3", credentials=creds, cache_discovery=False)
+    def _sync_download(service):
         resolved_id, mod_time = _resolve_newest_file(service, folder_id, is_calls)
         
         if last_modified and mod_time and mod_time <= last_modified:
@@ -165,4 +250,4 @@ async def download_xml(is_calls: bool = False, last_modified: str | None = None,
             
         return _download_file(service, resolved_id, dest, progress_callback), mod_time
 
-    return await loop.run_in_executor(None, _sync_download)
+    return await use_drive(user_id, _sync_download)

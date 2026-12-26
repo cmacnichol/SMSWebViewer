@@ -232,6 +232,8 @@ When running SMS Web Viewer in a production environment (like Docker Swarm), the
 5. Choose your Background Sync Schedule (e.g., Every hour, Daily at 2AM).
 6. Click **Save Settings** and then click **Sync Now** to run your first ingestion!
 
+Scheduled syncs are paused while Google Drive isn't connected, because your Google login expired or because you disconnected it. Once you reconnect, they go on with the same schedule and folder.
+
 ## Notifications
 
 You can configure the application to send notifications when a sync adds something new, and when a sync fails or your Google login expires. Each user has their own settings. SMS Web Viewer utilizes the [Apprise](https://github.com/caronc/apprise) library, which supports almost 100 different notification services including Discord, Telegram, Pushover, Slack, and more.
@@ -240,6 +242,8 @@ You can configure the application to send notifications when a sync adds somethi
 2. Enter your Apprise URL(s) in the **Notifications** section (e.g., `discord://webhook_id/webhook_token`). Separate multiple URLs with commas, spaces or new lines.
 3. Toggle whether you want alerts on Sync Success, Sync Failure, or both.
 4. Click **Test Notification** to verify your configuration. If an address doesn't work, you are told which one and why.
+
+With **Notify on Sync Failure** on, you get one alert when your Google login expires, and one when syncs start to fail for another reason. There are no more alerts until a sync has succeeded or fails for a different reason. Disconnecting Google Drive yourself sends no alert.
 
 ### Services on your own network
 

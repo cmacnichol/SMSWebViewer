@@ -1,18 +1,16 @@
 """Google Drive API endpoints for listing folders and managing settings."""
 
-import asyncio
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from googleapiclient.discovery import build
 from apscheduler.triggers.cron import CronTrigger
 
 from app.core.database import get_session
 from app.core.security import get_current_user
 from app.models.user import User
 from app.models.config import AppConfig
-from app.services.gdrive import get_credentials
+from app.services.gdrive import use_drive
 from app.services.notifier import send_notification
 
 router = APIRouter(prefix="/api/gdrive", tags=["gdrive"])
@@ -53,11 +51,7 @@ async def list_folders(
         raise HTTPException(status_code=401, detail="Google Drive not connected")
 
     try:
-        credentials = await get_credentials(session, current_user.id)
-        
-        loop = asyncio.get_running_loop()
-        def _fetch_folders():
-            service = build("drive", "v3", credentials=credentials, cache_discovery=False)
+        def _fetch_folders(service):
             query = "mimeType='application/vnd.google-apps.folder' and trashed=false"
             folders = []
             page_token = None
@@ -75,8 +69,7 @@ async def list_folders(
                     break
             return folders
 
-        folders = await loop.run_in_executor(None, _fetch_folders)
-        return folders
+        return await use_drive(current_user.id, _fetch_folders)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

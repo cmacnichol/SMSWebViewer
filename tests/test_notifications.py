@@ -1,10 +1,8 @@
 """Test notifications and sync alerts, sent by the real Apprise to a stand-in service on this computer."""
 
 import http.server
-import itertools
 import json
 import logging
-import shutil
 import subprocess
 import sys
 import threading
@@ -12,20 +10,18 @@ import time
 
 import pytest
 import yaml
-from google.auth.exceptions import RefreshError
-from sqlalchemy import text, update
+from sqlalchemy import text
 
 from app.core.config import get_settings
 from app.core.database import async_session_maker
-from app.models import AppConfig
 from app.services import notification_sender, notifier
 from app.services.pipeline import run_ingestion_pipeline
 from tests.conftest import REPO
-from tests.support import BACKUPS, checked, get_json
+from tests.support import checked, connect_drive, get_json
 
 SETTING = "ALLOW_PRIVATE_NOTIFICATION_ADDRESSES"
 SECRET = "made-up-secret"
-FAILED = "The made-up drive is broken"
+DRIVE_ERROR = (500, {"error": {"code": 500, "message": SECRET[::-1]}})
 
 
 class StandIn(http.server.ThreadingHTTPServer):
@@ -307,23 +303,8 @@ def test_the_web_app_and_the_worker_are_both_given_the_setting():
 # ---- Alerts ----
 
 
-@pytest.fixture
-def drive(monkeypatch, tmp_path):
-    """Google Drive holds a new backup each time. Set `drive["error"]` to make the next downloads fail."""
-    state = {"error": None}
-    number = itertools.count()
-
-    async def download(is_calls, **_):
-        if state["error"]:
-            raise state["error"]
-        copy = tmp_path / f"{next(number)}.xml"
-        return shutil.copy(BACKUPS / ("calls.xml" if is_calls else "messages.xml"), copy) and copy, "2024"
-
-    monkeypatch.setattr("app.services.pipeline.download_xml", download)
-    return state
-
-
 def _save_settings(client, urls, success=False, failure=False):
+    connect_drive(client)
     settings = {"folder_id": "x", "notification_urls": urls, "notify_on_success": success, "notify_on_failure": failure}
     checked(client.post("/api/gdrive/settings", json=settings))
 
@@ -349,36 +330,36 @@ LAST = ("Last", "message")
 SUCCEEDED = ("SMS Web Viewer Sync", "Successfully synced 11 SMS, 6 MMS, and 9 calls.")
 
 
-def test_a_success_alert_is_sent_only_for_something_new(live_app, admin, service, allow_private, drive):
+def test_a_success_alert_is_sent_only_for_something_new(live_app, admin, service, allow_private, google):
     _save_settings(admin, f"json://{service.host}/{SECRET}", success=True)
     assert [_sync(admin), _sync(admin)] == ["success", "success"]
     _last_message(live_app, f"json://{service.host}")
     assert service.messages(2) == [LAST, SUCCEEDED]
 
 
-def test_a_failure_alert_is_sent(admin, service, allow_private, drive):
+def test_a_failure_alert_is_sent(admin, service, allow_private, google):
     _save_settings(admin, f"json://{service.host}/{SECRET}", failure=True)
-    drive["error"] = RuntimeError(f"{FAILED}\n[the rest can hold messages: {SECRET[::-1]}]")
+    google.drive_error = DRIVE_ERROR
     assert _sync(admin) == "error"
     ((title, message),) = service.messages()
     assert title == "SMS Web Viewer Sync Failed"
-    assert message.splitlines()[1:] == [FAILED]
+    assert message.splitlines()[1:] == ["Google Drive answered with error 500. The app's log has the details."]
 
 
-def test_alerts_that_are_off_are_not_sent(live_app, admin, service, allow_private, drive):
+def test_alerts_that_are_off_are_not_sent(live_app, admin, service, allow_private, google):
     _save_settings(admin, f"json://{service.host}")
     assert _sync(admin) == "success"
-    drive["error"] = RuntimeError(FAILED)
+    google.drive_error = DRIVE_ERROR
     assert _sync(admin) == "error"
     _last_message(live_app, f"json://{service.host}")
     assert service.messages() == [LAST]
 
 
-def test_each_user_has_their_own_alerts(live_app, admin, regular_user, service, allow_private, drive):
+def test_each_user_has_their_own_alerts(live_app, admin, regular_user, service, allow_private, google):
     _save_settings(admin, f"json://{service.host}/admin", success=True)
     _save_settings(regular_user, f"json://{service.host}/robin", failure=True)
     assert [_sync(admin), _sync(regular_user)] == ["success", "success"]
-    drive["error"] = RuntimeError(FAILED)
+    google.drive_error = DRIVE_ERROR
     assert [_sync(admin), _sync(regular_user)] == ["error", "error"]
     service.messages(2)
     _last_message(live_app, f"json://{service.host}/last")
@@ -392,33 +373,25 @@ def _user_id(client):
     return get_json(client, "/api/user/me")["id"]
 
 
-def test_scheduled_syncs_send_alerts(live_app, admin, service, allow_private, drive):
+def test_scheduled_syncs_send_alerts(live_app, admin, service, allow_private, google):
     _save_settings(admin, f"json://{service.host}", success=True)
     live_app.run(run_ingestion_pipeline(_user_id(admin)))  # what the worker's schedule runs
     assert service.messages() == [SUCCEEDED]
 
 
-def test_an_expired_google_login_sends_an_alert(live_app, admin, service, allow_private, monkeypatch):
-    def expired(*_):
-        raise RefreshError("made-up")
-
-    async def log_in_to_google(user_id):
-        async with async_session_maker() as session:
-            await session.execute(
-                update(AppConfig).where(AppConfig.user_id == user_id).values(gdrive_refresh_token="made-up")
-            )
-            await session.commit()
-
-    monkeypatch.setattr("app.services.gdrive.Credentials.refresh", expired)
+def test_an_expired_google_login_sends_an_alert(live_app, admin, service, allow_private, google):
     _save_settings(admin, f"json://{service.host}", failure=True)
-    live_app.run(log_in_to_google(_user_id(admin)))
+    google.logins.clear()
+    google.access_tokens.clear()
     assert _sync(admin) == "error"
+    _last_message(live_app, f"json://{service.host}")
 
-    titles = [title for title, _ in service.messages(2)]
-    assert titles == ["SMS Web Viewer - Action Required", "SMS Web Viewer Sync Failed"]
+    (last, (title, message)) = service.messages(2)
+    assert (last, title) == (LAST, "SMS Web Viewer - Action Required")
+    assert "reconnect Google Drive in Settings" in message
 
 
-def test_a_sync_does_not_wait_for_a_slow_service(live_app, admin, service, allow_private, drive, monkeypatch):
+def test_a_sync_does_not_wait_for_a_slow_service(live_app, admin, service, allow_private, google, monkeypatch):
     monkeypatch.setattr(notifier, "SEND_SECONDS", 8)
     _save_settings(admin, f"json://{service.host}/drip", success=True)
     started = time.monotonic()
@@ -431,7 +404,7 @@ def test_a_sync_does_not_wait_for_a_slow_service(live_app, admin, service, allow
     assert took < 8, "the sync waited for its alert"
 
 
-def test_a_failing_alert_does_not_fail_the_sync(admin, drive, caplog):
+def test_a_failing_alert_does_not_fail_the_sync(admin, google, caplog):
     _save_settings(admin, f"json://127.0.0.1/{SECRET}", success=True)
     assert _sync(admin) == "success"
     deadline = time.monotonic() + 20
