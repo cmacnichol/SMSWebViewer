@@ -8,8 +8,7 @@ from app.core.database import async_session_maker, init_db
 from app.models.config import AppConfig
 from app.services.pipeline import run_ingestion_pipeline
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("worker")
+logger = logging.getLogger("app.worker")
 
 scheduler = AsyncIOScheduler()
 _current_schedules = {}

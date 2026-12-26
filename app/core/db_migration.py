@@ -158,7 +158,7 @@ async def run_multi_tenant_migration(conn: AsyncConnection):
             text("INSERT INTO users (id, username, password_hash, role) VALUES (:id, :username, :password_hash, :role)"),
             {"id": admin_id, "username": "admin", "password_hash": default_password, "role": "admin"}
         )
-        logger.info(f"Created Default Admin user with ID {admin_id}. Username: admin | Password: admin")
+        logger.info(f"Created Default Admin user with ID {admin_id}. The README says how to log in the first time.")
     else:
         admin_id = admin_row[0]
         if not admin_row[1]:
@@ -167,7 +167,7 @@ async def run_multi_tenant_migration(conn: AsyncConnection):
                 text("UPDATE users SET password_hash = :password_hash WHERE id = :id"),
                 {"password_hash": default_password, "id": admin_id}
             )
-            logger.info("Set default password 'admin' for existing Default Admin user.")
+            logger.info("Gave the existing Default Admin user the default password, which is in the README.")
         
     # Always try to update legacy records (any records missing a user_id)
     # This ensures that if the admin user was created but records weren't migrated, they will be now.
