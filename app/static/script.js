@@ -466,7 +466,8 @@ async function updateMessages(messages) {
     });
 }
 
-chatWindow.addEventListener('scroll', () => {
+chatWindow.addEventListener('scroll', async () => {
+    await shown(chatWindow); // while it is hidden, it seems to be at the top
     if (chatWindow.scrollTop === 0 && renderedCount < currentMessagesToRender.length) {
         renderMessages(currentMessagesToRender, true);
     }

@@ -297,6 +297,53 @@ def test_a_hidden_conversation(page, admin, newest):
         assert _place(page, CHAT)[0] == place[0]
 
 
+@pytest.mark.parametrize("message, rows", [("071", 100), ("090", 50)], ids=["to the top", "part of the way"])
+def test_a_conversation_that_is_hidden_while_it_scrolls(page, message, rows):
+    """The page only hears about the last bit of scrolling when the conversation is hidden already.
+
+    It must end up where it does if it stays visible. Older messages are added above only if that is the top.
+    """
+    page.add_style_tag(content=TABS)
+    phone = _is_phone(page)
+    hide = "document.getElementById('btn-mobile-back').click()" if phone else SWITCH_TABS
+    row = page.locator(".message-row").filter(has_text=f"Ada message {message}")
+
+    def scroll(then=""):
+        _open(page, "Ada")
+        _expect_open(page, "Ada")
+        page.wait_for_function(ALL_IN_PLACE)
+        row.evaluate(
+            """(row, then) => new Promise(heard => {
+                const list = row.parentElement;
+                list.addEventListener("scroll", heard, { once: true });
+                if (row === list.querySelector(".message-row")) list.scrollTop = 0;
+                else row.scrollIntoView();
+                eval(then);
+            })""",
+            then,
+        )
+
+    def place():
+        expect(page.locator(".message-row")).to_have_count(rows)
+        page.wait_for_function(ALL_IN_PLACE)
+        return row.evaluate("row => row.getBoundingClientRect().top - row.parentElement.getBoundingClientRect().top")
+
+    scroll()
+    expected = place()
+    if phone:
+        _back(page)
+    _open(page, "Ben")
+    _expect_open(page, "Ben")
+    if phone:
+        _back(page)
+
+    scroll(then=hide)
+    expect(page.locator(CHAT)).to_be_hidden()
+    page.set_viewport_size(DESKTOP | {"height": PHONE["height"]}) if phone else page.evaluate(SWITCH_TABS)
+    expect(page.locator(CHAT)).to_be_visible()
+    assert place() == pytest.approx(expected, abs=1)
+
+
 # ---- The two panels of a phone
 
 
