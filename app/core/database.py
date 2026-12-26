@@ -1,8 +1,9 @@
 """Async SQLAlchemy engine, session factory, and database initialization."""
 
-import logging
 from collections.abc import AsyncGenerator
 
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -10,12 +11,23 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.config import get_settings
+from app.core.logs import set_up_logging
 from app.core.startup_lock import startup_lock
 
 _settings = get_settings()
 
-# Its debug lines contain every value that is saved, such as messages and notification addresses
-logging.getLogger("aiosqlite").setLevel(logging.INFO)
+# Here because everything that runs the app loads this file, also the MCP server on its own
+set_up_logging(_settings.LOG_LEVEL)
+
+try:
+    make_url(_settings.DATABASE_URL)
+except (ArgumentError, ValueError):
+    # These errors quote the address, which can contain a password
+    raise SystemExit(
+        "The app did not start, because DATABASE_URL isn't a valid address. It should look like this:\n"
+        "postgresql+asyncpg://user:password@host:5432/smsviewer\n"
+        "In the password, write @ as %40, : as %3A, / as %2F and % as %25."
+    ) from None
 
 # Build engine kwargs — SQLite requires check_same_thread=False
 _connect_args: dict = {}

@@ -41,6 +41,7 @@ services:
       OAUTH_REDIRECT_URI: http://localhost:8000/api/auth/callback
       DEFAULT_COUNTRY_CODE: ${DEFAULT_COUNTRY_CODE:-US}
       ALLOW_PRIVATE_NOTIFICATION_ADDRESSES: ${ALLOW_PRIVATE_NOTIFICATION_ADDRESSES:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import httpx; httpx.get('http://localhost:8000/health').raise_for_status()\""]
       interval: 30s
@@ -79,6 +80,7 @@ Then run `docker-compose up -d`. The worker starts once the web app is healthy, 
 - **Fast, Deduplicated Ingestion** - Uses a normalized SQLite database to deduplicate messages and calls based on content hashes. Works seamlessly with multi-GB backups.
 - **Global Full-Text Search** - Instantly search for keywords across all your contacts and conversations simultaneously. Clicking any search result instantly jumps you directly to its original context in the chat thread.
 - **Manual XML Imports** - Easily upload XML files directly from the web interface if you don't want to use Google Drive sync.
+- **Photos, Videos, and Audio** - Common types show right inside the conversation. Any other attachment downloads as a file and never opens as a page in the app, because a backup can contain files that other people sent you.
 - **Export Capabilities** - Export conversations to CSV, JSON, or beautifully formatted PDFs. In a CSV, text that a spreadsheet could run as a formula, including any phone number that starts with `+`, has an apostrophe (`'`) in front.
 - **Multi-User Management** - Support for multiple users with configurable permission levels, role-based access control, and password authentication (can be disabled via `AUTH_MODE=NONE`).
 - **AI-Ready (MCP Enabled)** - Built with an integrated Model Context Protocol (FastMCP) server to expose your database to external AI agents securely. Generate personal API tokens directly from the UI.
@@ -143,6 +145,7 @@ You can configure the application by passing environment variables either via an
 - `DEFAULT_COUNTRY_CODE` - The two-letter ISO country code used for normalizing phone numbers (default: `US`). Set it before your first import, and give the web app and the worker the same value. If the value differs or changes later, messages you already have can be stored a second time under a different number.
 - `TZ` - The time zone for sync schedules, such as `Europe/London` or `America/New_York` (default: `UTC`). Set it on the worker. With the default, "Daily at 2 AM" means 2 AM UTC.
 - `ALLOW_PRIVATE_NOTIFICATION_ADDRESSES` - Set to `true` to let notifications go to services on your own network (default: `false`). Set it on both the web app and the worker. See [Notifications](#notifications).
+- `LOG_LEVEL` - How much the web app and the worker write to their logs: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, from most to least (default: `INFO`). Set it on both. They won't start with any other value. `DEBUG` only adds what the worker's scheduler is doing. At every level, messages, passwords, tokens and notification addresses are left out, but phone numbers and user names are not.
 - `AUTH_MODE` - Set to `BASIC` to enable password-based user authentication, or `NONE` to disable auth (default: `NONE`).
 - `SECRET_KEY` - The private key that signs logins. Required unless `AUTH_MODE` is `NONE`. See [Signing Key](#signing-key).
 
@@ -164,6 +167,8 @@ Add `AUTH_MODE=BASIC` and `SECRET_KEY=<your key>` to your `.env` file, and check
       SECRET_KEY: ${SECRET_KEY:-}
 ```
 Keep the same key from then on. Changing it logs everyone out.
+
+The first time, log in as `admin` with the password `admin`. Then click **Change Password** in the menu and choose your own.
 
 ### Docker Secrets
 
@@ -205,7 +210,7 @@ A `docker-stack.yml` is provided in the repository.
    ```
 
 3. **Deploy the Stack**:
-   `docker stack deploy` doesn't read an `.env` file, so set your country and time zone in the shell first. The web app and the worker both get the same country. To use a notification service on your own network, also export `ALLOW_PRIVATE_NOTIFICATION_ADDRESSES=true`.
+   `docker stack deploy` doesn't read an `.env` file, so set your country and time zone in the shell first. The web app and the worker both get the same country. To use a notification service on your own network, also export `ALLOW_PRIVATE_NOTIFICATION_ADDRESSES=true`. To change how much is logged, also export `LOG_LEVEL`.
    ```bash
    export DEFAULT_COUNTRY_CODE=US
    export TZ=UTC

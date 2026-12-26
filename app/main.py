@@ -22,13 +22,6 @@ from app.core.database import init_db
 from app.core.mcp_server import mcp
 from app.core.request_limits import RequestSizeLimit
 
-log_level_str = os.environ.get("LOG_LEVEL", "INFO").upper()
-log_level = getattr(logging, log_level_str, logging.INFO)
-
-logging.basicConfig(
-    level=log_level,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
 logger = logging.getLogger(__name__)
 
 # Checked here because only the web app signs and verifies logins. The worker doesn't need the key.

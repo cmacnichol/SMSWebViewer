@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     APP_HOST: str = "0.0.0.0"
     APP_PORT: int = 8000
 
+    LOG_LEVEL: str = "INFO"  # see logs.py
+
     # Largest backup that can be uploaded, in GB (1 GB = 1024 MB)
     MAX_UPLOAD_GB: float = Field(default=4, gt=0, allow_inf_nan=False)
 
