@@ -1,10 +1,44 @@
 """Application configuration using Pydantic Settings."""
 
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, SecretsSettingsSource, SettingsConfigDict
+
+MIN_SECRET_KEY_LENGTH = 32
+
+# Every SECRET_KEY this public repo has ever contained. Add any new example here.
+PUBLISHED_SECRET_KEYS = (
+    "change-me-in-production",
+    "change-me-in-production-long-random-string",
+    "your_super_secret_key",
+    "a-made-up-key-that-only-the-tests-use",
+)
+
+
+class SecretFiles(SecretsSettingsSource):
+    """Reads Docker secrets: files named after a setting, in small or capital letters.
+
+    A secret that is there but can't be read stops the app. Carrying on with a default could mean,
+    for example, using a new empty database without anyone noticing.
+    """
+
+    def get_field_value(self, field, field_name):
+        try:
+            for folder in self.secrets_paths:
+                path = self.find_case_path(folder, field_name, case_sensitive=False)
+                if path:
+                    return path.read_text(encoding="utf-8").strip(), field_name, False
+            return None, field_name, False
+        except OSError as error:
+            problem = str(error)
+        except UnicodeError:
+            problem = f"{path} is not a text file"
+        raise SystemExit(
+            f"The app did not start, because the secret for {field_name} can't be read: {problem}\n"
+            "Check that it is a text file, and that the user the app runs as (appuser in the container) may read it."
+        )
 
 
 class Settings(BaseSettings):
-    """Central configuration loaded from environment variables and .env file."""
+    """Central configuration loaded from Docker secrets, environment variables and .env file."""
 
     DATABASE_URL: str = "sqlite+aiosqlite:////data/smsviewer.db"
 
@@ -21,7 +55,7 @@ class Settings(BaseSettings):
 
     # Authentication
     AUTH_MODE: str = "NONE"  # NONE, BASIC, OIDC
-    SECRET_KEY: str = "change-me-in-production"
+    SECRET_KEY: str = ""  # signs logins, see require_private_signing_key()
     
     # OIDC Configuration
     OIDC_CLIENT_ID: str = ""
@@ -37,6 +71,44 @@ class Settings(BaseSettings):
         # (such as SYNC_SCHEDULE). Without this, they stop the app from starting.
         extra="ignore",
     )
+
+    @classmethod
+    def settings_customise_sources(
+        cls, settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings
+    ):
+        # Secrets come before the environment, because Compose files often set every variable, if only
+        # to a default, which would hide a secret
+        secret_files = SecretFiles(settings_cls, secrets_dir=file_secret_settings.secrets_dir)
+        return init_settings, secret_files, env_settings, dotenv_settings
+
+
+def require_private_signing_key(settings: Settings) -> None:
+    """Stop the app if login is on and SECRET_KEY could be known to, or guessed by, someone else."""
+    if settings.AUTH_MODE.upper() == "NONE":
+        return
+
+    # `docker run --env-file` keeps the quotes around a value in the file
+    key = settings.SECRET_KEY.strip("\"' \t\r\n")
+    if not key:
+        problem = "is not set"
+    elif key in PUBLISHED_SECRET_KEYS:
+        problem = "is an example that was published with this project"
+    elif len(key) < MIN_SECRET_KEY_LENGTH:
+        problem = f"is shorter than {MIN_SECRET_KEY_LENGTH} characters"
+    else:
+        return
+
+    raise SystemExit(f"""
+The app did not start, because login is on (AUTH_MODE={settings.AUTH_MODE}) and SECRET_KEY {problem}.
+Anyone who knows or guesses this key can log in as any user, so it must be private to your install.
+
+1. Create a key with one of these commands:
+     openssl rand -hex 32
+     docker run --rm python:3.11-slim python -c "import secrets; print(secrets.token_hex(32))"
+2. Give it to the web app as the SECRET_KEY environment variable (with Docker Compose, usually a line
+   in the .env file) or as a Docker secret named secret_key. If there are both, the secret is used.
+3. Start the app again, and keep this key. Changing it later logs everyone out.
+""")
 
 
 _settings: Settings | None = None
