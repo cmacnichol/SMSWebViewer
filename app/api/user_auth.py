@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from authlib.integrations.starlette_client import OAuth
 
@@ -21,6 +21,9 @@ from app.core.security import (
 from pydantic import BaseModel, Field
 from app.models.user import User
 from app.models.api_token import ApiToken
+from app.models.call import Call
+from app.models.mms import MMS, MMSPart
+from app.models.sms import SMS
 import hashlib
 import secrets
 import logging
@@ -239,6 +242,12 @@ async def delete_user(
         if len(admins) <= 1:
             raise HTTPException(status_code=400, detail="Cannot delete the last admin")
             
+    # The database deletes these itself, because loading them, attachments included, can take gigabytes of
+    # memory. Attachments go first: SQLite wouldn't delete them along with their messages.
+    mms_ids = select(MMS.id).where(MMS.user_id == user_id)
+    await db.execute(delete(MMSPart).where(MMSPart.mms_id.in_(mms_ids)))
+    for model in (MMS, SMS, Call):
+        await db.execute(delete(model).where(model.user_id == user_id))
     await db.delete(target_user)
     await db.commit()
     logger.warning(f"Admin {current_user.username} deleted user: {target_user.username}")

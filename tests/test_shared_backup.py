@@ -4,9 +4,9 @@ import shutil
 import time
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
-from app.core.database import async_session_maker
+from app.core.database import async_session_maker, engine
 from app.models import MMS, SMS, Call, MMSPart
 from tests.conftest import REGULAR_USERNAME
 from tests.support import ADA, BACKUPS, BEN, CLEO, checked, get_json, import_backup
@@ -73,16 +73,36 @@ async def _row_counts():
         return [await session.scalar(select(func.count(model.id))) for model in (SMS, MMS, MMSPart, Call)]
 
 
+def _delete_regular_user(admin):
+    users = {user["username"]: user["id"] for user in get_json(admin, "/api/user/all")}
+    checked(admin.delete(f"/api/user/{users[REGULAR_USERNAME]}"))
+
+
 def test_deleting_one_user_leaves_the_others_copy(live_app, admin, regular_user, both_backups):
     before = _everything_readable(admin)
     sms, mms, parts, calls = live_app.run(_row_counts())
-    users = {user["username"]: user["id"] for user in get_json(admin, "/api/user/all")}
 
-    checked(admin.delete(f"/api/user/{users[REGULAR_USERNAME]}"))
+    _delete_regular_user(admin)
 
     assert _everything_readable(admin) == before
     # Exactly half is left, so nothing of the deleted user's remains either
     assert live_app.run(_row_counts()) == [sms // 2, mms // 2, parts // 2, calls // 2]
+
+
+def test_deleting_a_user_never_loads_their_attachments(admin, regular_user, both_backups):
+    """All of them together can be larger than the computer's memory."""
+    statements = []
+
+    def record(connection, cursor, statement, *_):
+        statements.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", record)
+    try:
+        _delete_regular_user(admin)
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", record)
+
+    assert [statement.split()[0] for statement in statements if "mms_parts" in statement] == ["DELETE"]
 
 
 @pytest.fixture
