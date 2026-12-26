@@ -223,7 +223,9 @@ function updateList(list, rows, update = updateRow) {
     const focused = document.activeElement;
     const top = (node) => node.getBoundingClientRect().top;
     const oldRows = [...list.children].filter(row => row.id);
-    const inView = oldRows.filter(row => row.getBoundingClientRect().bottom > top(list))
+    // One of the date labels always covers the top of a conversation
+    const visibleFrom = top(list) + (list.querySelector('.date-divider')?.offsetHeight ?? 0);
+    const inView = oldRows.filter(row => row.getBoundingClientRect().bottom > visibleFrom)
         .map(row => ({ row, top: top(row) }));
 
     const oldById = new Map(oldRows.map(row => [row.id, row]));
@@ -317,11 +319,15 @@ function renderMessages(messages, append = false, forceChunkSize = null) {
     const currentChunkSize = forceChunkSize || CHUNK_SIZE;
     const startIdx = Math.max(0, endIdx - currentChunkSize);
     const chunk = messages.slice(startIdx, endIdx);
-    const fragment = messageRows(chunk, startIdx === 0 || !append);
+    const fragment = messageRows(chunk);
 
     const oldScrollHeight = chatWindow.scrollHeight;
 
     if (append) {
+        // The label at the top is in the way now if these messages end on the same day
+        const label = chatWindow.querySelector('.date-divider');
+        const newLabels = fragment.querySelectorAll('.date-divider');
+        if (label?.textContent === newLabels[newLabels.length - 1].textContent) label.remove();
         chatWindow.insertBefore(fragment, chatWindow.firstChild);
         chatWindow.scrollTop = chatWindow.scrollHeight - oldScrollHeight;
     } else {
@@ -332,7 +338,7 @@ function renderMessages(messages, append = false, forceChunkSize = null) {
     renderedCount += chunk.length;
 }
 
-function messageRows(chunk, startsWithDate) {
+function messageRows(chunk) {
     const fragment = document.createDocumentFragment();
     let prevMsg = null;
 
@@ -340,12 +346,10 @@ function messageRows(chunk, startsWithDate) {
         const msgDate = new Date(msg.date_ms);
         const dateStr = msgDate.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
         
-        let showDate = false;
+        let showDate = true;
         if (prevMsg) {
             const prevDateStr = new Date(prevMsg.date_ms).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
-            if (dateStr !== prevDateStr) showDate = true;
-        } else if (startsWithDate) {
-            showDate = true;
+            showDate = dateStr !== prevDateStr;
         }
 
         if (showDate) {
@@ -452,7 +456,7 @@ async function updateMessages(messages) {
     start = Math.max(0, start);
     renderedCount = total - start;
 
-    updateList(chatWindow, [...messageRows(currentMessagesToRender.slice(start), true).children], (old, row) => {
+    updateList(chatWindow, [...messageRows(currentMessagesToRender.slice(start)).children], (old, row) => {
         // A message never changes, but its corners depend on the messages around it
         const bubble = old.querySelector('.message-bubble');
         const highlight = bubble.classList.contains('highlight-pulse');
@@ -924,18 +928,20 @@ function toggleDarkMode() {
 }
 
 function loadDarkModeCSS() {
+    document.documentElement.dataset.bsTheme = 'dark'; // Bootstrap's own dark theme, for dialogs, cards and so on
     let link = document.getElementById('dark-mode-styles');
     if (!link || link.getAttribute('href') === '#') {
         if (link) link.remove();
         link = document.createElement('link');
         link.rel = 'stylesheet';
-        link.href = 'dark-mode.css';
+        link.href = 'dark-mode.css?v=1.1';
         link.id = 'dark-mode-styles';
         document.head.appendChild(link);
     }
 }
 
 function unloadDarkModeCSS() {
+    delete document.documentElement.dataset.bsTheme;
     const link = document.getElementById('dark-mode-styles');
     if (link) link.remove();
 }

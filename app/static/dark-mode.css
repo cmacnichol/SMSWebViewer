@@ -12,6 +12,10 @@ body.dark-mode {
     --outgoing-bg: #1b5e20;
     --accent: #7c8cf8;
     --accent-light: #2a2d4a;
+
+    /* The page also switches on Bootstrap's own dark theme, which draws the dialogs, search results, tables and alerts */
+    --bs-body-bg: var(--bg-secondary);
+    --bs-body-color: var(--text-primary);
 }
 
 body.dark-mode {
@@ -57,6 +61,13 @@ body.dark-mode .contact-number {
     color: var(--text-secondary);
 }
 
+/* White text needs a darker colour behind it */
+body.dark-mode .list-group-item.active,
+body.dark-mode .contact-count,
+body.dark-mode .btn-outline-primary:hover {
+    --accent: #4a55c8;
+}
+
 /* Chat Window */
 body.dark-mode #chat-window,
 body.dark-mode #calls-window {
@@ -75,7 +86,12 @@ body.dark-mode .message-bubble.outgoing {
 }
 
 body.dark-mode .message-time {
-    color: var(--text-secondary);
+    color: #c5d0d6;
+    opacity: 1;
+}
+
+body.dark-mode .date-divider span {
+    background: rgba(255, 255, 255, 0.1);
 }
 
 /* Calls */
@@ -117,6 +133,11 @@ body.dark-mode .btn-outline-secondary {
 body.dark-mode .btn-outline-light {
     color: white;
     border-color: rgba(255,255,255,0.3);
+}
+
+body.dark-mode .btn:disabled {
+    color: var(--text-secondary);
+    opacity: 0.75;
 }
 
 /* Tabs */
@@ -169,9 +190,30 @@ body.dark-mode .form-select:focus {
     box-shadow: 0 0 0 0.2rem rgba(124, 140, 248, 0.25);
 }
 
+/* Bootstrap's focus rings are hard to see here, except the light ones in the header */
+body.dark-mode .btn:not(.btn-light, .btn-outline-light):focus-visible,
+body.dark-mode .btn-close:focus,
+body.dark-mode .nav-link:focus-visible,
+body.dark-mode .form-check-input:focus {
+    box-shadow: 0 0 0 0.2rem var(--accent);
+}
+
 /* Muted text */
 body.dark-mode .text-muted {
     color: var(--text-secondary) !important;
+}
+
+/* Coloured text */
+body.dark-mode .text-primary {
+    color: var(--bs-primary-text-emphasis) !important;
+}
+
+body.dark-mode .text-success {
+    color: var(--bs-success-text-emphasis) !important;
+}
+
+body.dark-mode .text-danger {
+    color: var(--bs-danger-text-emphasis) !important;
 }
 
 /* Empty state */
