@@ -66,7 +66,7 @@ def _import(client, kind, records):
 
 
 def _text(address, body, day):
-    return {"address": address, "date": str(NOON_ON_NEW_YEARS_DAY + day * DAY), "type": "1", "body": body}
+    return {"address": address, "date": str(int(NOON_ON_NEW_YEARS_DAY + day * DAY)), "type": "1", "body": body}
 
 
 @pytest.fixture(autouse=True)
@@ -93,7 +93,7 @@ class LateAnswer:
     def __init__(self, page, address, fails=False):
         self._page = page
         self._fails = fails
-        self._route = None
+        self._route = self._answer = None
         page.route(lambda url: address in url, self._hold_first)
 
     def _hold_first(self, route):
@@ -101,10 +101,11 @@ class LateAnswer:
             route.fallback()
         else:
             self._route = route
+            self._answer = None if self._fails else route.fetch()
 
     def wait_for_request(self):
         deadline = time.monotonic() + 30
-        while not self._route:
+        while not (self._answer or self._route and self._fails):
             assert time.monotonic() < deadline, "The page didn't make the request"
             self._page.wait_for_timeout(5)  # Playwright only reports requests during its own calls
 
@@ -114,7 +115,7 @@ class LateAnswer:
         url = self._route.request.url
         times_used = "url => used.filter(u => u === url).length"
         before = self._page.evaluate(times_used, url)
-        self._route.abort() if self._fails else self._route.continue_()
+        self._route.abort() if self._fails else self._route.fulfill(response=self._answer)
         self._page.wait_for_function(f"([url, before]) => ({times_used})(url) > before", arg=[url, before])
 
 
