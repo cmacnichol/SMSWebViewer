@@ -557,5 +557,5 @@ async def upload_xml(
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception(f"Manual upload ingestion failed: {e}")
+        logger.exception("Manual upload ingestion failed")
         raise HTTPException(status_code=500, detail=str(e))

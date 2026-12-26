@@ -348,7 +348,7 @@ async def _run_pipeline(user_id: str, scheduled: bool) -> None:
         })
         await _save_end(user_id, started, "error", error=str(e))
     except Exception as e:
-        logger.exception(f"Ingestion pipeline failed for {user_id}: {e}")
+        logger.exception(f"Ingestion pipeline failed for {user_id}")
         
         reason = _describe(e)
         repeated = last_error == reason

@@ -73,7 +73,7 @@ async def login_basic(
     user = res.scalar()
     
     if not user or not verify_password(form_data.password, user.password_hash):
-        # Shortened because writing a very long line to the log takes seconds, and blocks the app
+        # Shortened so that nobody can fill the log without logging in
         logger.warning(f"Failed Basic Auth login attempt for username: {form_data.username[:100]}")
         raise HTTPException(status_code=400, detail="Incorrect username or password")
         
