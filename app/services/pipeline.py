@@ -113,7 +113,7 @@ async def ingest_sms_mms_file(xml_path: Path, user_id: str) -> tuple[int, int]:
 
     async with async_session_maker() as session:
         sms_count = await bulk_insert_sms(session, sms_records)
-        mms_count = await bulk_insert_mms(session, mms_records, mms_parts_map)
+        mms_count = await bulk_insert_mms(session, mms_records, user_id, mms_parts_map)
         await session.commit()
 
     return sms_count, mms_count

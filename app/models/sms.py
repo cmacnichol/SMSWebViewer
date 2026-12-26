@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import BigInteger, Integer, SmallInteger, String, Text, func, ForeignKey
+from sqlalchemy import BigInteger, Index, Integer, SmallInteger, String, Text, func, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base
@@ -13,10 +13,12 @@ class SMS(Base):
     """Individual SMS message record parsed from SMS Backup & Restore XML."""
 
     __tablename__ = "sms"
+    # Each user has their own copy of a message, even if someone else imported the same one
+    __table_args__ = (Index("ix_sms_user_id_hash", "user_id", "hash", unique=True),)
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True, nullable=True)
-    hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    hash: Mapped[str] = mapped_column(String(64))
 
     # Relationships
     user: Mapped["User"] = relationship(back_populates="sms_messages")

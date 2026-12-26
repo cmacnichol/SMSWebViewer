@@ -6,6 +6,7 @@ from typing import Optional
 from sqlalchemy import (
     BigInteger,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     SmallInteger,
@@ -22,10 +23,12 @@ class MMS(Base):
     """MMS message record."""
 
     __tablename__ = "mms"
+    # Each user has their own copy of a message, even if someone else imported the same one
+    __table_args__ = (Index("ix_mms_user_id_hash", "user_id", "hash", unique=True),)
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True, nullable=True)
-    hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    hash: Mapped[str] = mapped_column(String(64))
     address: Mapped[str] = mapped_column(Text, index=True)
     normalized_address: Mapped[str] = mapped_column(Text, index=True)
     contact_name: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

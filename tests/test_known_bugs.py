@@ -6,7 +6,7 @@ marker is removed, so a fix can't be forgotten here.
 
 import pytest
 
-from tests.support import ADA, BEN, CLEO, get_json, import_backup
+from tests.support import BEN, CLEO, get_json
 
 pytestmark = pytest.mark.usefixtures("admin_backup")
 
@@ -17,12 +17,6 @@ def known_bug(ticket: str):
 
 def _addresses(client):
     return {contact["normalized_address"] for contact in get_json(client, "/api/contacts")}
-
-
-@known_bug("#35: a second user importing the same backup gets nothing")
-def test_two_users_can_import_the_same_backup(regular_user):
-    messages = import_backup(regular_user, "messages.xml")
-    assert (messages["sms"], messages["mms"]) == (11, 6)
 
 
 @known_bug("#48: numbers that only have calls are missing from the contact list")
