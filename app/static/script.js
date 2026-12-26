@@ -22,8 +22,10 @@ window.fetch = async function(...args) {
 // State
 let currentContact = null;
 let contactsData = [];
-let conversationData = [];
+let conversationData = null; // all messages of the open conversation, once they have arrived
 let currentMessagesToRender = [];
+let latestView = 0; // see startView
+let messageToShow = null; // the search result to jump to in the open conversation, once it has arrived
 let renderedCount = 0;
 const CHUNK_SIZE = 50;
 let maxUploadGB = null; // set by the server
@@ -82,6 +84,15 @@ async function fetchSyncStatus() {
     return res.json();
 }
 
+// Call this before loading a conversation or a search, so that nothing is left of the previous one.
+// Answers can arrive in any order. Use one only if `latestView` is still the number returned here.
+function startView(contact) {
+    currentContact = contact;
+    conversationData = null;
+    currentMessagesToRender = [];
+    return ++latestView;
+}
+
 // ---- Global Search ----
 const globalSearchEl = document.getElementById('global-search');
 globalSearchEl.addEventListener('keypress', async (e) => {
@@ -92,18 +103,23 @@ globalSearchEl.addEventListener('keypress', async (e) => {
         document.getElementById('messages-tab').click();
         // Phones show one panel at a time; switch now so the spinner and errors are visible too
         document.getElementById('app-container').classList.add('mobile-chat-active');
-        // Drop the open conversation, or the scroll handler loads its older messages in here
-        currentMessagesToRender = [];
+        const view = startView(null);
+        document.querySelectorAll('.list-group-item').forEach(el => el.classList.remove('active'));
+        callsWindow.innerHTML = `
+            <div class="empty-state">
+                <i class="fas fa-phone d-block"></i>
+                <p>Select a contact to view call history</p>
+            </div>`;
         chatWindow.innerHTML = '<div class="text-center p-4"><div class="spinner-border text-primary" role="status"></div></div>';
         chatWindow.scrollTop = 0;
         
         try {
             const res = await fetch(`${API_BASE}/search/global?q=${encodeURIComponent(query)}`);
             const data = await res.json();
-            renderGlobalSearchResults(data, query);
+            if (view === latestView) renderGlobalSearchResults(data, query);
         } catch (e) {
             console.error('Global search failed', e);
-            chatWindow.innerHTML = '<div class="alert alert-danger m-3">Search failed</div>';
+            if (view === latestView) chatWindow.innerHTML = '<div class="alert alert-danger m-3">Search failed</div>';
         }
     }
 });
@@ -115,10 +131,6 @@ function renderGlobalSearchResults(messages, query) {
             make('p', {}, `No messages found matching "${query}"`)));
         return;
     }
-    
-    // Clear active contact
-    document.querySelectorAll('.list-group-item').forEach(el => el.classList.remove('active'));
-    currentContact = null;
     
     const cards = messages.map(msg => {
         const d = new Date(msg.date_ms);
@@ -470,7 +482,17 @@ function updateSyncStatus(data) {
 
 // ---- Actions ----
 async function selectContact(normalizedAddress, targetMsgId = null) {
-    currentContact = normalizedAddress;
+    // Reset the search bar now, so that anything typed while the messages load is kept
+    conversationSearch.value = '';
+    searchStartDate.value = '';
+    searchEndDate.value = '';
+    messageToShow = targetMsgId;
+    await loadConversation(normalizedAddress);
+}
+
+// Use this on its own to load the open conversation again. It keeps the search and dates in use.
+async function loadConversation(normalizedAddress) {
+    const view = startView(normalizedAddress);
     // Re-render contacts to update active state
     renderContacts(contactsData);
     // Mobile View specific
@@ -494,14 +516,13 @@ async function selectContact(normalizedAddress, targetMsgId = null) {
 
     // Load conversation
     try {
-        conversationData = await fetchConversation(normalizedAddress);
-        currentMessagesToRender = conversationData;
+        const messages = await fetchConversation(normalizedAddress);
+        if (view !== latestView) return;
+        conversationData = messages;
+        applyFilters();
         
-        // Reset search bar when switching contacts
-        conversationSearch.value = '';
-        searchStartDate.value = '';
-        searchEndDate.value = '';
-        
+        const targetMsgId = messageToShow;
+        messageToShow = null;
         if (targetMsgId) {
             const targetIndex = currentMessagesToRender.findIndex(m => `${m.source}-${m.id}` === targetMsgId);
             if (targetIndex !== -1) {
@@ -532,24 +553,21 @@ async function selectContact(normalizedAddress, targetMsgId = null) {
                         console.debug(`[GlobalSearch Jump] Element msg-${targetMsgId} not found in DOM!`);
                     }
                 }, 100);
-            } else {
-                renderMessages(currentMessagesToRender);
             }
-        } else {
-            renderMessages(currentMessagesToRender);
         }
         
     } catch (e) {
         console.error(e);
+        if (view !== latestView) return;
         chatWindow.innerHTML = '<div class="empty-state"><p>Failed to load messages</p></div>';
     }
     // Load calls
     try {
         const calls = await fetchCalls(normalizedAddress);
-        renderCalls(calls);
+        if (view === latestView) renderCalls(calls);
     } catch (e) {
         console.error(e);
-        callsWindow.innerHTML = '<div class="empty-state"><p>Failed to load calls</p></div>';
+        if (view === latestView) callsWindow.innerHTML = '<div class="empty-state"><p>Failed to load calls</p></div>';
     }
 }
 
@@ -598,7 +616,7 @@ xmlUploadInput.addEventListener('change', async (e) => {
         if (res.ok) {
             alert(`Upload complete! ${data.message}`);
             await loadContacts();
-            if (currentContact) selectContact(currentContact);
+            if (currentContact) loadConversation(currentContact);
         } else {
             const reason = res.status === 413 ? 'The file is too large.' : 'Unknown error';
             alert(`Upload failed: ${data.detail || reason}`);
@@ -630,7 +648,7 @@ async function triggerSync() {
                     // Soft refresh data
                     await loadContacts();
                     if (currentContact) {
-                        selectContact(currentContact);
+                        loadConversation(currentContact);
                     }
                 } else if (status.status === 'error') {
                     alert('Sync failed: ' + status.error);
@@ -675,6 +693,8 @@ document.getElementById('btn-mobile-back')?.addEventListener('click', () => {
 });
 
 function applyFilters() {
+    if (!conversationData) return; // they are applied when the messages arrive
+
     const term = conversationSearch.value.toLowerCase();
     const startVal = searchStartDate.value;
     const endVal = searchEndDate.value;
@@ -722,7 +742,7 @@ exportBtnMedia.addEventListener('click', (e) => {
 
 document.getElementById('export-pdf').addEventListener('click', async (e) => {
     e.preventDefault();
-    if (!currentContact || !conversationData.length) {
+    if (!currentContact || !conversationData?.length) {
         alert('Select a contact with messages first.');
         return;
     }
