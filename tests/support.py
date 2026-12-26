@@ -53,8 +53,8 @@ class LiveApp:
         return self
 
     def __exit__(self, *_):
-        # The installed mcp version keeps a session open after its assistant disconnects. Don't wait
-        # for those sessions, and don't log an error for each one that is cut off here.
+        # The app takes a few seconds to notice that an assistant has disconnected. Don't wait for
+        # those sessions, and don't log an error for each one that is cut off here.
         logging.getLogger("uvicorn.error").setLevel(logging.CRITICAL)
         self._server.should_exit = True
         self._thread.join(timeout=30)
