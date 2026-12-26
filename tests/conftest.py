@@ -10,6 +10,7 @@ environment is ignored, and `.env` is never read. Set `TEST_DATABASE_URL` to use
 import asyncio
 import contextlib
 import os
+import secrets
 import sys
 import sysconfig
 import tempfile
@@ -27,7 +28,10 @@ REPO = Path(__file__).resolve().parent.parent
 _sandbox = tempfile.TemporaryDirectory(prefix="smsviewer-tests-", ignore_cleanup_errors=True)
 SANDBOX = Path(_sandbox.name).resolve()
 
-REAL_DATA = [os.path.normcase(os.path.abspath(path)) for path in (REPO / ".env", REPO / "data", "/data/smsviewer.db")]
+REAL_DATA = [
+    os.path.normcase(os.path.abspath(path))
+    for path in (REPO / ".env", REPO / "data", "/data/smsviewer.db", "/run/secrets")
+]
 
 
 def _refuse_real_data(event, args):
@@ -56,7 +60,7 @@ for name in Settings.model_fields:
 os.environ.update(
     DATABASE_URL=DATABASE_URL,
     AUTH_MODE="BASIC",
-    SECRET_KEY="a-made-up-key-that-only-the-tests-use",
+    SECRET_KEY=secrets.token_hex(32),
     GCP_CLIENT_ID="",
     GCP_CLIENT_SECRET="",
     NO_PROXY="127.0.0.1",

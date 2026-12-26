@@ -18,7 +18,11 @@ def test_the_env_file_is_not_looked_up_in_the_repo():
 
 
 @pytest.mark.parametrize("open_it", [open, sqlite3.connect])
-@pytest.mark.parametrize("path", [REPO / ".env", REPO / "data" / "smsviewer.db", "/data/smsviewer.db"], ids=str)
+@pytest.mark.parametrize(
+    "path",
+    [REPO / ".env", REPO / "data" / "smsviewer.db", "/data/smsviewer.db", "/run/secrets/database_url"],
+    ids=str,
+)
 def test_real_data_cannot_be_opened(open_it, path):
     with pytest.raises(RuntimeError, match="must not use real data"):
         open_it(path)

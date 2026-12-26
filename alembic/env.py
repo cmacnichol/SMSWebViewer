@@ -25,7 +25,8 @@ from app.models.api_token import ApiToken
 config = context.config
 
 settings = get_settings()
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+# A password in the address may contain %, which has a special meaning here unless it is doubled
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
