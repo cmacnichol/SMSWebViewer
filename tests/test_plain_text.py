@@ -122,6 +122,19 @@ def test_search_highlighting(page, admin, search):
     expect(page.locator(".card .message-bubble")).to_have_text(body)
 
 
+def test_highlighting_a_very_long_message(page, admin):
+    """The browser refuses a call with this many arguments, so the matches can't all be added in one."""
+    length = 150_000
+    import_record(admin, "sms", address=ADA, date="1710504000000", type="1", body="a" * length)
+    _open_conversation(page)
+    page.locator("#toggle-search").click()
+    page.locator("#conversation-search").fill("a")
+    expect(page.locator(".message-bubble mark")).to_have_count(length)
+
+    _search_everywhere(page, "a")
+    expect(page.locator(".card .message-bubble mark")).to_have_count(length)
+
+
 def test_user_management(page, admin):
     account = {"username": MARKUP, "password": "made-up-password", "role": MARKUP}
     checked(admin.post("/api/user/create", json=account))

@@ -133,11 +133,11 @@ function renderGlobalSearchResults(messages, query) {
         const card = make('div', { className: 'card mb-2 border shadow-sm', style: 'cursor: pointer; transition: transform 0.2s;', tabIndex: 0 },
             make('div', { className: 'card-body p-3' },
                 make('div', { className: 'd-flex justify-content-between mb-1' },
-                    make('strong', {}, make('i', { className: 'fas fa-user-circle text-muted me-1' }), ...displayContact),
+                    make('strong', {}, make('i', { className: 'fas fa-user-circle text-muted me-1' }), displayContact),
                     make('small', { className: 'text-muted' }, dateStr)),
                 make('div', { className: 'small text-muted mb-2' }, make('i', { className: icon }), isIncoming ? ' Received' : ' Sent'),
                 make('div', { className: `message-bubble w-100 ${isIncoming ? 'incoming' : 'outgoing'}`, style: 'max-width: 100%' },
-                    ...highlighted(msg.body || '', query))));
+                    highlighted(msg.body || '', query))));
         card.setAttribute('role', 'button');
 
         const open = () => loadGlobalResult(msg.normalized_address, `${msg.source}-${msg.id}`);
@@ -277,7 +277,7 @@ function renderMessages(messages, append = false, forceChunkSize = null) {
         bubble.className = `message-bubble ${isIncoming ? 'incoming' : 'outgoing'} ${clusterCls}`;
 
         if (msg.body) {
-            bubble.appendChild(make('div', {}, ...highlighted(msg.body, conversationSearch.value.trim())));
+            bubble.appendChild(make('div', {}, highlighted(msg.body, conversationSearch.value.trim())));
         }
 
         if (msg.has_media && msg.source === 'mms' && msg.media_parts && msg.media_parts.length > 0) {
@@ -790,10 +790,13 @@ function unloadDarkModeCSS() {
 // ---- Utility ----
 // Builds an element with the given properties. Children that are text are always shown exactly as written
 // and can't become HTML, so use this to show anything from a backup, an account or a server.
-// Use innerHTML only for fixed markup.
+// Use innerHTML only for fixed markup. A child can also be a list of children.
 function make(tag, props, ...children) {
     const node = Object.assign(document.createElement(tag), props);
-    node.append(...children.filter(child => child != null));
+    // One at a time, because a call can't have as many arguments as a long message can have search matches
+    for (const child of children.flat()) {
+        if (child != null) node.append(child);
+    }
     return node;
 }
 
