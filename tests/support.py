@@ -1,12 +1,15 @@
 """Helpers shared by the tests: running the real app, importing backups, calling the AI tools."""
 
 import asyncio
+import http.server
+import itertools
 import json
 import logging
 import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import uvicorn
@@ -65,6 +68,96 @@ class LiveApp:
         return asyncio.run_coroutine_threadsafe(coroutine, self._loop).result(timeout=30)
 
 
+class GoogleStandIn(http.server.ThreadingHTTPServer):
+    """Answers for Google on this computer: logins and the Drive API, which holds the main made-up backup.
+
+    Google's own library talks to it, so the tests cover how that really behaves. A login (refresh token)
+    works until the user withdraws it. It is exchanged for access tokens, which Drive accepts until they expire.
+    """
+
+    daemon_threads = True
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), self.Handler)
+        self.url = f"http://127.0.0.1:{self.server_port}"
+        self.logins, self.access_tokens = set(), set()
+        self.requests = []  # "token" or the name of the file, or "list", for each request
+        self.login_error = self.drive_error = None  # set to (status, body) to answer with that
+        self.cut_off = False  # whether to hang up in the middle of each download
+        self._numbers = itertools.count(1)
+        self._gate = None
+
+    def hold(self):
+        """Leave requests without an answer from now on. Setting the event this returns answers them all."""
+        self._gate = threading.Event()
+        return self._gate
+
+    def answer_new_requests(self):
+        """Leave the requests that are being held, but answer any others."""
+        self._gate = None
+
+    def wait_for_requests(self, count):
+        deadline = time.monotonic() + 15
+        while len(self.requests) < count:
+            assert time.monotonic() < deadline, f"Google was only asked {self.requests}"
+            time.sleep(0.01)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            google = self.server
+            form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            self._received("token")
+            if google.login_error:
+                return self._answer(*google.login_error)
+            answer = {}
+            if form["grant_type"] == ["authorization_code"]:
+                answer["refresh_token"] = f"made-up-login-{next(google._numbers)}"
+                google.logins.add(answer["refresh_token"])
+            elif form["refresh_token"][0] not in google.logins:
+                expired = {"error": "invalid_grant", "error_description": "Token has been expired or revoked."}
+                return self._answer(400, expired)
+            answer["access_token"] = f"made-up-access-{next(google._numbers)}"
+            google.access_tokens.add(answer["access_token"])
+            scope = "https://www.googleapis.com/auth/drive.readonly"
+            self._answer(200, answer | {"expires_in": 3599, "scope": scope, "token_type": "Bearer"})
+
+        def do_GET(self):
+            google = self.server
+            url = urlsplit(self.path)
+            query = parse_qs(url.query).get("q", [""])[0]
+            name = url.path.rpartition("/")[2]
+            self._received("list" if query else name)
+            if self.headers["Authorization"].removeprefix("Bearer ") not in google.access_tokens:
+                error = {"message": "Invalid Credentials", "domain": "global", "reason": "authError"}
+                return self._answer(401, {"error": {"code": 401, "message": error["message"], "errors": [error]}})
+            if google.drive_error:
+                return self._answer(*google.drive_error)
+            if not query:
+                return self._answer(200, (BACKUPS / name).read_bytes())
+            if "mimeType" in query:
+                return self._answer(200, {"files": [{"id": "made-up-folder", "name": "Backups"}]})
+            name = "calls.xml" if "'calls'" in query else "messages.xml"
+            changed = f"2024-{next(google._numbers):06}"  # the phone makes a new backup before each sync
+            self._answer(200, {"files": [{"id": name, "name": name, "modifiedTime": changed}]})
+
+        def _received(self, request):
+            gate = self.server._gate
+            self.server.requests.append(request)
+            if gate:
+                gate.wait(20)
+
+        def _answer(self, status, body):
+            cut_off = self.server.cut_off and isinstance(body, bytes)
+            body = body if isinstance(body, bytes) else (body if isinstance(body, str) else json.dumps(body)).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body[: 100 + len(self.server.requests)] if cut_off else body)
+
+        def log_message(self, *_):
+            pass
+
+
 def checked(response: httpx.Response) -> httpx.Response:
     """Stop the test if a request it relies on failed.
 
@@ -73,6 +166,11 @@ def checked(response: httpx.Response) -> httpx.Response:
     if response.is_error:
         raise RuntimeError(f"{response.request.method} {response.url}: {response.status_code} {response.text}")
     return response
+
+
+def connect_drive(client: httpx.Client) -> None:
+    """Connect Google Drive as someone does by clicking Connect and agreeing. Needs the `google` fixture."""
+    checked(client.get("/api/auth/callback", params={"code": "made-up-code"}))
 
 
 def log_in(client: httpx.Client, username: str, password: str) -> httpx.Response:

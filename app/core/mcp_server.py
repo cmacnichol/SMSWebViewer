@@ -353,6 +353,8 @@ async def get_database_stats() -> dict:
             s = await get_sync_status(mcp_user_id.get())
             if s.get("timestamp"):
                 sync_state = f"Synced at {s['timestamp']} ({s['status']})"
+                if s["status"] == "error":
+                    sync_state = f"The sync at {s['timestamp']} failed: {s['error']}"
 
         return {
             "total_sms": total_sms,

@@ -1,5 +1,6 @@
 """OAuth2 Authentication endpoints for Google Drive."""
 
+import asyncio
 from datetime import timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import RedirectResponse
@@ -61,7 +62,7 @@ async def callback(code: str, session: AsyncSession = Depends(get_session), curr
     """Handle the OAuth callback, exchanging code for tokens."""
     try:
         flow = get_flow()
-        flow.fetch_token(code=code)
+        await asyncio.to_thread(flow.fetch_token, code=code, timeout=60)
         credentials = flow.credentials
 
         # Save to DB

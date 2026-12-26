@@ -10,20 +10,24 @@ environment is ignored, and `.env` is never read. Set `TEST_DATABASE_URL` to use
 import asyncio
 import contextlib
 import os
+import re
 import secrets
 import sys
 import sysconfig
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 
 import asyncpg
+import httplib2
 import httpx
 import pytest
+import requests
 from playwright.sync_api import sync_playwright
 from sqlalchemy.engine import make_url
 
-from app.core.config import Settings  # importing this reads no settings yet
+from app.core.config import Settings, get_settings  # importing this reads no settings yet
 
 REPO = Path(__file__).resolve().parent.parent
 _sandbox = tempfile.TemporaryDirectory(prefix="smsviewer-tests-", ignore_cleanup_errors=True)
@@ -79,7 +83,7 @@ with contextlib.chdir(SANDBOX):
     from app.main import app
     from app.models import Base
 
-    from tests.support import LiveApp, checked, import_backup, log_in
+    from tests.support import GoogleStandIn, LiveApp, checked, import_backup, log_in
 
 REGULAR_USERNAME = "robin"
 REGULAR_PASSWORD = "made-up-password"
@@ -179,6 +183,32 @@ def admin_backup(admin):
 def regular_user_backup(regular_user):
     """The regular user has imported a different made-up backup. Returns what each import reported."""
     return import_backup(regular_user, "other-messages.xml"), import_backup(regular_user, "other-calls.xml")
+
+
+@pytest.fixture
+def google(live_app, monkeypatch):
+    """A stand-in for Google. Everything that Google's library sends to Google goes there instead."""
+    with GoogleStandIn() as server:
+        threading.Thread(target=server.serve_forever, args=[0.05], daemon=True).start()
+
+        def stand_in(url):
+            return re.sub(r"^https://(oauth2|www)\.googleapis\.com", lambda _: server.url, url)
+
+        drive_request, login_request = httplib2.Http.request, requests.adapters.HTTPAdapter.send
+
+        def send_drive_request(self, uri, *args, **kwargs):
+            return drive_request(self, stand_in(uri), *args, **kwargs)
+
+        def send_login_request(self, request, *args, **kwargs):
+            request.url = stand_in(request.url)
+            return login_request(self, request, *args, **kwargs)
+
+        monkeypatch.setattr(httplib2.Http, "request", send_drive_request)
+        monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send_login_request)
+        monkeypatch.setattr(get_settings(), "GCP_CLIENT_ID", "made-up-client")
+        monkeypatch.setattr(get_settings(), "GCP_CLIENT_SECRET", "made-up-client-secret")
+        yield server
+        server.shutdown()
 
 
 @pytest.fixture(scope="module")

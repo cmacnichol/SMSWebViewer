@@ -1,6 +1,5 @@
 """Two users who import the same backup each have their own complete copy."""
 
-import shutil
 import time
 
 import pytest
@@ -9,7 +8,7 @@ from sqlalchemy import event, func, select
 from app.core.database import async_session_maker, engine
 from app.models import MMS, SMS, Call, MMSPart
 from tests.conftest import REGULAR_USERNAME
-from tests.support import ADA, BACKUPS, BEN, CLEO, checked, get_json, import_backup
+from tests.support import ADA, BEN, CLEO, checked, connect_drive, get_json, import_backup
 
 EVERYTHING = {"total_sms": 11, "total_mms": 6, "total_calls": 9}
 
@@ -105,29 +104,8 @@ def test_deleting_a_user_never_loads_their_attachments(admin, regular_user, both
     assert [statement.split()[0] for statement in statements if "mms_parts" in statement] == ["DELETE"]
 
 
-@pytest.fixture
-def drive(monkeypatch):
-    """Google Drive holds the main made-up backup. Returns the names of the files that were downloaded."""
-    downloads = []
-
-    async def credentials(*_):
-        return None
-
-    def download(service, file_name, destination, progress_callback):
-        downloads.append(file_name)
-        return shutil.copy(BACKUPS / file_name, destination) and destination
-
-    def newest_file(service, folder, is_calls):
-        return "calls.xml" if is_calls else "messages.xml", "2024-03-21T00:00:00.000Z"
-
-    monkeypatch.setattr("app.services.gdrive.get_credentials", credentials)
-    monkeypatch.setattr("app.services.gdrive.build", lambda *_, **__: None)
-    monkeypatch.setattr("app.services.gdrive._resolve_newest_file", newest_file)
-    monkeypatch.setattr("app.services.gdrive._download_file", download)
-    return downloads
-
-
 def _sync(client):
+    connect_drive(client)
     checked(client.post("/api/gdrive/settings", json={"folder_id": "made-up-folder", "notify_on_failure": False}))
     checked(client.post("/api/sync"))
     deadline = time.monotonic() + 10
@@ -137,9 +115,9 @@ def _sync(client):
     assert sync["status"] == "success", sync
 
 
-def test_both_users_can_sync_the_same_drive_backup(admin, regular_user, drive):
+def test_both_users_can_sync_the_same_drive_backup(admin, regular_user, google):
     _sync(admin)
     _sync(regular_user)
 
     assert _totals(admin) == _totals(regular_user) == EVERYTHING
-    assert drive == ["messages.xml", "calls.xml"] * 2
+    assert [name for name in google.requests if name.endswith(".xml")] == ["messages.xml", "calls.xml"] * 2
