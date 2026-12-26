@@ -569,8 +569,11 @@ function updateSyncStatus(data) {
         
         let pct = 0;
         if (data.stats && data.stats.processing) {
-            syncText.textContent = `Processing ${data.stats.processing}...`;
-            pct = 100;
+            pct = data.stats.processed ?? 0;
+            syncText.textContent = `Processing ${data.stats.processing} (${pct}%)...`;
+        } else if (data.stats && typeof data.stats.uploading === 'number') {
+            pct = data.stats.uploading;
+            syncText.textContent = `Uploading (${pct}%)...`;
         } else if (data.stats && typeof data.stats.progress === 'number') {
             pct = data.stats.progress;
             const type = data.stats.progress_type || '';
@@ -745,19 +748,35 @@ xmlUploadInput.addEventListener('change', async (e) => {
     manualUploadBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Uploading...';
     
     try {
-        const res = await fetch(`${API_BASE}/upload`, {
+        // The server refuses this too, but the browser only shows that once it has sent the whole file
+        if (await isImporting()) {
+            alert('Upload failed: Another import of your messages is still running. Try again when it has finished.');
+            showRunningImport();
+            return;
+        }
+        const answer = fetch(`${API_BASE}/upload`, {
             method: 'POST',
             body: formData
         });
+        showUploadProgress(answer);
+        const res = await answer.catch(err => ({ ok: false, reason: err.message }));
         // A proxy in front of the app can refuse a large file with a web page instead of JSON
-        const data = await res.json().catch(() => ({}));
+        const data = res.json ? await res.json().catch(() => ({})) : {};
         
         if (res.ok) {
             alert(`Upload complete! ${data.message}`);
             refreshPage();
-        } else {
-            const reason = res.status === 413 ? 'The file is too large.' : 'Unknown error';
+        } else if (data.detail || !await isImporting()) {
+            const reason = res.reason || (res.status === 413 ? 'The file is too large.' : 'Unknown error');
             alert(`Upload failed: ${data.detail || reason}`);
+            // The first part of a damaged file has been imported
+            res.status === 409 ? showRunningImport() : refreshPage();
+        } else { // for example because a proxy doesn't wait that long for an answer
+            alert(
+                'The connection ended early, but an import is still running. This page shows when it has finished.\n\n' +
+                'If something is missing then, upload the file again. Nothing will be stored twice.'
+            );
+            showRunningImport();
         }
     } catch (err) {
         alert("Upload failed: " + err.message);
@@ -768,23 +787,62 @@ xmlUploadInput.addEventListener('change', async (e) => {
     }
 });
 
+const nextStatus = () => new Promise(resolve => setTimeout(resolve, 2000));
+
+async function isImporting() {
+    const status = await fetchSyncStatus().catch(e => console.error(e));
+    return status?.status === 'running';
+}
+
+// Shows the progress of an import until it has ended. Returns the status after that.
+async function followImport() {
+    // Ask again only after the last answer, which can take longer than the time in between
+    let status = null;
+    while (!status?.status || status.status === 'running') {
+        await nextStatus();
+        status = await fetchSyncStatus().catch(e => console.error(e));
+        updateSyncStatus(status);
+    }
+    return status;
+}
+
+// For an import that didn't start here, such as a scheduled sync, or whose answer got lost
+async function showRunningImport() {
+    await followImport();
+    refreshPage();
+}
+
+// Shows the progress of an upload until the server has answered, and then the last sync again
+async function showUploadProgress(answer) {
+    let answered = false;
+    const end = answer.catch(() => {}).then(() => { answered = true; });
+    while (true) {
+        await Promise.race([nextStatus(), end]);
+        if (answered) break;
+        const status = await fetchSyncStatus().catch(e => console.error(e));
+        // Another copy of the app doesn't always know about the upload
+        if (!answered && status?.status === 'running') updateSyncStatus(status);
+    }
+    const progressContainer = document.getElementById('sync-progress-container');
+    if (progressContainer.classList.contains('d-none')) return; // it was too quick to show any
+    progressContainer.classList.add('d-none');
+    let lastSync = null;
+    while (!(lastSync = await fetchSyncStatus().catch(e => console.error(e)))) await nextStatus(); // the app may be restarting
+    updateSyncStatus(lastSync);
+}
+
 async function triggerSync() {
     syncBtn.disabled = true;
     syncBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Syncing...';
     try {
-        await fetch(`${API_BASE}/sync`, { method: 'POST' });
-        // Ask again only after the last answer, which can take longer than the time in between
-        let status = null;
-        while (!status?.status || status.status === 'running') {
-            await new Promise(resolve => setTimeout(resolve, 2000));
-            status = await fetchSyncStatus().catch(e => console.error(e));
-            updateSyncStatus(status);
-        }
+        const res = await fetch(`${API_BASE}/sync`, { method: 'POST' });
+        if (!res.ok) alert('Sync failed: ' + await readApiError(res));
+        const status = res.ok || res.status === 409 ? await followImport() : null;
         syncBtn.disabled = false;
         syncBtn.innerHTML = '<i class="fas fa-sync-alt"></i> Sync Now';
 
-        if (status.status === 'error') alert('Sync failed: ' + status.error);
-        refreshPage(); // also after an error, because the messages may have arrived before the calls failed
+        if (res.ok && status.status === 'error') alert('Sync failed: ' + status.error);
+        if (status) refreshPage(); // also after an error, because the messages may have arrived before the calls failed
     } catch (e) {
         console.error(e);
         syncBtn.disabled = false;
@@ -1378,6 +1436,7 @@ document.getElementById('btn-copy-token')?.addEventListener('click', async () =>
     updateSyncStatus(status);
     // Load contacts
     await loadContacts();
+    if (status.status === 'running') showRunningImport();
 })();
 
 // ---- User Management & Password Change ----

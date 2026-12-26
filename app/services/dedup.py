@@ -1,9 +1,8 @@
 """Bulk upsert logic with ON CONFLICT DO NOTHING for deduplication."""
 
-import logging
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import insert, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,16 +11,9 @@ from app.models.sms import SMS
 from app.models.mms import MMS, MMSPart
 from app.models.call import Call
 
-logger = logging.getLogger(__name__)
 
-
-async def bulk_upsert(
-    session: AsyncSession,
-    model: Any,
-    records: list[dict],
-    batch_size: int = 500,
-) -> dict[str, int]:
-    """Insert records with ON CONFLICT (user_id, hash) DO NOTHING. Processes in batches.
+async def bulk_upsert(session: AsyncSession, model: Any, records: list[dict]) -> dict[str, int]:
+    """Insert records with ON CONFLICT (user_id, hash) DO NOTHING, in the given order.
 
     Returns the id of each row inserted here, by hash. Rows that were already there, or that another
     import inserted first, are left out.
@@ -29,38 +21,18 @@ async def bulk_upsert(
     if not records:
         return {}
 
-    inserted: dict[str, int] = {}
-    dialect = session.bind.dialect.name
-
-    # On PostgreSQL, two imports that insert the same rows in different orders can deadlock. Sorting by
-    # date rather than hash keeps messages with the same timestamp in the order the backup has them.
-    records = sorted(records, key=lambda record: record["date_ms"])
-
-    for i in range(0, len(records), batch_size):
-        batch = records[i : i + batch_size]
-        if dialect == "sqlite":
-            stmt = (
-                sqlite_insert(model)
-                .values(batch)
-                .on_conflict_do_nothing(index_elements=["user_id", "hash"])
-            )
-        else:
-            stmt = (
-                pg_insert(model)
-                .values(batch)
-                .on_conflict_do_nothing(index_elements=["user_id", "hash"])
-            )
-        result = await session.execute(stmt.returning(model.hash, model.id))
-        inserted.update({row.hash: row.id for row in result})
-
-    return inserted
+    table = model.__table__
+    stmt = sqlite_insert(table) if session.bind.dialect.name == "sqlite" else pg_insert(table)
+    stmt = stmt.on_conflict_do_nothing(index_elements=["user_id", "hash"]).returning(table.c.hash, table.c.id)
+    # The records are given separately, because building a statement that contains them takes several times longer,
+    # and nothing else is answered meanwhile
+    result = await session.execute(stmt, records)
+    return {row.hash: row.id for row in result}
 
 
 async def bulk_insert_sms(session: AsyncSession, records: list[dict]) -> int:
     """Insert SMS records with deduplication."""
-    count = len(await bulk_upsert(session, SMS, records))
-    logger.info(f"Inserted {count} new SMS records (of {len(records)} total)")
-    return count
+    return len(await bulk_upsert(session, SMS, records))
 
 
 async def bulk_insert_mms(
@@ -69,7 +41,11 @@ async def bulk_insert_mms(
     user_id: str,
     parts_map: list[tuple[str, list[dict]]] | None = None,
 ) -> int:
-    """Insert MMS records with deduplication, then insert associated parts."""
+    """Insert MMS records with deduplication, then insert associated parts.
+
+    The caller must save both in one transaction. The parts of a message that is already there are not added,
+    see add_missing_parts.
+    """
     if not records:
         return 0
 
@@ -91,10 +67,9 @@ async def bulk_insert_mms(
     # 3. Insert new MMS records
     hash_to_id = await bulk_upsert(session, MMS, new_records)
     count = len(hash_to_id)
-    logger.info(f"Inserted {count} new MMS records (of {len(records)} total)")
 
-    # 4. Insert parts only for the records inserted here. An import running at the same time may have
-    # inserted some of new_records since step 1, and it inserts their parts too.
+    # 4. Insert parts only for the records inserted here. Another import may have inserted some of new_records
+    # since step 1, and their parts too. Two can overlap if the first one has lost its lock, see sync_lock.py.
     if parts_map and count > 0:
         # Prepare parts for bulk insert
         parts_to_insert = []
@@ -103,28 +78,34 @@ async def bulk_insert_mms(
                 continue
             mms_id = hash_to_id[mms_hash]
             for part in parts:
-                parts_to_insert.append({
-                    "mms_id": mms_id,
-                    "seq": part.get("seq", 0),
-                    "content_type": part.get("content_type", "application/octet-stream"),
-                    "name": part.get("name"),
-                    "text": part.get("text"),
-                    "data": part.get("data")
-                })
+                parts_to_insert.append({"mms_id": mms_id, **part})
 
         if parts_to_insert:
-            # Insert parts in batches
-            for i in range(0, len(parts_to_insert), 500):
-                batch_parts = parts_to_insert[i : i + 500]
-                await session.execute(sqlite_insert(MMSPart).values(batch_parts) if session.bind.dialect.name == "sqlite" else pg_insert(MMSPart).values(batch_parts))
-            
-            logger.info(f"Inserted {len(parts_to_insert)} MMS parts")
+            await session.execute(insert(MMSPart.__table__), parts_to_insert)
 
     return count
+
+
+async def add_missing_parts(session: AsyncSession, user_id: str, parts_map: list[tuple[str, list[dict]]]) -> None:
+    """Add the parts that messages which are already there don't have yet."""
+    hashes = list({mms_hash for mms_hash, _ in parts_map})
+    ids, stored = {}, set()
+    for i in range(0, len(hashes), 500):
+        of_these = (MMS.user_id == user_id, MMS.hash.in_(hashes[i : i + 500]))
+        ids.update((await session.execute(select(MMS.hash, MMS.id).where(*of_these))).tuples().all())
+        parts = select(MMSPart.mms_id, MMSPart.content_type, MMSPart.text, MMSPart.data).join(MMSPart.mms)
+        stored.update((await session.execute(parts.where(*of_these))).tuples().all())
+
+    missing = [
+        {"mms_id": ids[mms_hash], **part}
+        for mms_hash, parts in parts_map
+        for part in parts
+        if (ids[mms_hash], part["content_type"], part["text"], part["data"]) not in stored
+    ]
+    if missing:
+        await session.execute(insert(MMSPart.__table__), missing)
 
 
 async def bulk_insert_calls(session: AsyncSession, records: list[dict]) -> int:
     """Insert Call records with deduplication."""
-    count = len(await bulk_upsert(session, Call, records))
-    logger.info(f"Inserted {count} new Call records (of {len(records)} total)")
-    return count
+    return len(await bulk_upsert(session, Call, records))

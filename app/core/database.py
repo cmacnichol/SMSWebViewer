@@ -33,6 +33,8 @@ except (ArgumentError, ValueError):
 _connect_args: dict = {}
 if _settings.DATABASE_URL.startswith("sqlite"):
     _connect_args["check_same_thread"] = False
+    # Only one can write at a time, so wait longer than the usual 5 seconds. An import saves many times in a row.
+    _connect_args["timeout"] = 30
 
 engine = create_async_engine(
     _settings.DATABASE_URL,

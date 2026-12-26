@@ -182,6 +182,21 @@ def test_the_page_is_told_the_limit(admin, limit_of_3_mb):
     assert get_json(admin, "/api/user/me")["max_upload_gb"] == 3 / 1024
 
 
+def test_a_second_upload_is_refused_before_it_is_sent(admin, connect, temporary_files):
+    """While the first one arrives, the page shows how far it is."""
+    first = connect(admin, Content_Length=100 * MB)
+    first.sendall(FORM_START + b" " * 50 * MB)
+    _wait_until(lambda: get_json(admin, "/api/sync/status")["stats"] == {"uploading": 50})
+    assert get_json(admin, "/api/sync/status")["status"] == "running"
+
+    assert _status(connect(admin, Content_Length=100 * MB)) == 409
+    assert admin.post("/api/sync").status_code == 409
+
+    first.close()
+    _wait_until(lambda: get_json(admin, "/api/sync/status")["status"] == "never")
+    assert import_backup(admin, "messages.xml")["sms"] == 11
+
+
 # --- Temporary files ---
 
 

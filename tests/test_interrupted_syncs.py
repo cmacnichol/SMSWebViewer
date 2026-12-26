@@ -1,8 +1,9 @@
 """Killing the web app or the worker during a sync.
 
 Each is a real process, and they share a database, as in the Docker setups. Several copies of the web app can
-run at once, and any of them can be asked how a sync is going. How one process deals with syncs that overlap or
-fail is in test_drive_connection.py.
+run at once, and any of them can be asked how a sync is going. How one process deals with syncs that fail is in
+test_drive_connection.py. Interrupted uploads, and imports of which a part was saved, are in
+test_one_import_at_a_time.py.
 """
 
 import contextlib
@@ -33,8 +34,8 @@ def _wait_until(condition):
 class Copy:
     """A process that runs the web app, or the worker."""
 
-    def __init__(self, kind, environment, log):
-        command = [sys.executable, "-m", "tests.sync_process", kind]
+    def __init__(self, environment, log, *arguments):
+        command = [sys.executable, "-m", "tests.sync_process", *arguments]
         self._process = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE, stderr=log)
         self._heartbeat = os.path.join(environment["TMPDIR"], "worker_heartbeat")
 
@@ -87,7 +88,10 @@ def temporary_folder(tmp_path):
 
 @pytest.fixture
 def start(google, temporary_folder, tmp_path):
-    """Call it with "web" or "worker" to start a copy. They all use one new database and one temporary folder."""
+    """Call it with the arguments of sync_process.py to start a copy.
+
+    They all use one new database and one temporary folder.
+    """
     name = f"smsviewer_test_{uuid.uuid4().hex}"
     if POSTGRES_SERVER:
         database = _temporary_postgres_database(name)
@@ -107,8 +111,8 @@ def start(google, temporary_folder, tmp_path):
 
     with database, open(tmp_path / "log.txt", "w+", encoding="utf-8", errors="replace") as log:
 
-        def start_copy(kind):
-            copies.append(Copy(kind, environment, log))
+        def start_copy(*arguments):
+            copies.append(Copy(environment, log, *arguments))
             return copies[-1]
 
         yield start_copy
@@ -119,9 +123,10 @@ def start(google, temporary_folder, tmp_path):
 
 
 @pytest.fixture
-def web_apps(start, google):
+def web_apps(start, google, request):
     """Two copies of the web app. The admin has connected Google Drive and chosen a folder, but no schedule."""
-    copies = [start("web"), start("web")]
+    options = getattr(request.module, "WEB_APP_OPTIONS", [])
+    copies = [start("web", *options), start("web", *options)]
     first, second = [copy.web_app() for copy in copies]
     connect_drive(first.client)
     checked(first.client.post("/api/gdrive/settings", json={"folder_id": "made-up-folder"}))
@@ -179,20 +184,9 @@ def test_restarting_the_web_app_while_the_worker_syncs(start, web_apps, google):
     first = start("web").web_app()
     assert [first.status(), second.status()] == [RUNNING, RUNNING]
 
-    # A sync that began later is cut short, and then the worker's ends
-    google.requests.clear()
-    google.hold("more of messages.xml")
-    first.sync(google)
-    google.wait_for("more of messages.xml")
-    first.kill()
-    assert second.status() == RUNNING
-    google.answer_new_requests()
     release_worker.set()
-    assert second.end_of_sync() == CUT_SHORT
-    assert get_json(second.client, "/api/stats")["total_calls"] == 9
-
-    second.sync(google)
     assert second.end_of_sync() == SUCCESS
+    assert get_json(second.client, "/api/stats")["total_calls"] == 9
 
 
 def test_restarting_the_worker_while_the_web_app_syncs(start, web_apps, google):

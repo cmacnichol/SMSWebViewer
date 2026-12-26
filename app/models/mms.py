@@ -41,7 +41,7 @@ class MMS(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
     parts: Mapped[list["MMSPart"]] = relationship(
-        back_populates="mms", cascade="all, delete-orphan"
+        back_populates="mms", cascade="all, delete-orphan", order_by="MMSPart.id"
     )
     user: Mapped["User"] = relationship(back_populates="mms_messages")
 

@@ -21,12 +21,20 @@ from sqlalchemy.orm import selectinload
 from app.core.database import get_session
 from app.core.request_limits import receive_backup
 from app.core.security import get_current_user
+from app.core.sync_lock import AlreadyImporting
 from app.models.user import User
 from app.models.call import Call
 from app.models.mms import MMS, MMSPart
 from app.models.sms import SMS
 from app.services import attachments
-from app.services.pipeline import get_sync_status, start_sync
+from app.services.pipeline import (
+    describe_failed_upload,
+    get_sync_status,
+    ingest_calls_file,
+    ingest_sms_mms_file,
+    start_sync,
+    upload_progress,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -174,11 +182,11 @@ async def get_conversation(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Get all messages for a contact, chronologically sorted."""
+    """Get all messages for a contact, chronologically sorted. Those with the same time keep the order of the backup."""
     sms_stmt = select(SMS).where(
         SMS.user_id == current_user.id,
         SMS.normalized_address == normalized_address
-    ).order_by(SMS.date_ms)
+    ).order_by(SMS.date_ms, SMS.id)
     
     if search:
         sms_stmt = sms_stmt.where(SMS.body.ilike(f"%{search}%"))
@@ -187,7 +195,7 @@ async def get_conversation(
     mms_stmt = select(MMS).options(selectinload(MMS.parts)).where(
         MMS.user_id == current_user.id,
         MMS.normalized_address == normalized_address
-    ).order_by(MMS.date_ms)
+    ).order_by(MMS.date_ms, MMS.id)
     
     if search:
         mms_stmt = mms_stmt.where(MMS.body.ilike(f"%{search}%"))
@@ -281,7 +289,7 @@ async def get_calls(
     stmt = (
         select(Call)
         .where(Call.user_id == current_user.id, Call.normalized_number == normalized_address)
-        .order_by(Call.date_ms)
+        .order_by(Call.date_ms, Call.id)
     )
     results = (await session.execute(stmt)).scalars().all()
     return [
@@ -358,14 +366,14 @@ async def export_csv(
     sms_stmt = (
         select(SMS)
         .where(SMS.user_id == current_user.id, SMS.normalized_address == normalized_address)
-        .order_by(SMS.date_ms)
+        .order_by(SMS.date_ms, SMS.id)
     )
     sms_results = (await session.execute(sms_stmt)).scalars().all()
 
     mms_stmt = (
         select(MMS)
         .where(MMS.user_id == current_user.id, MMS.normalized_address == normalized_address)
-        .order_by(MMS.date_ms)
+        .order_by(MMS.date_ms, MMS.id)
     )
     mms_results = (await session.execute(mms_stmt)).scalars().all()
 
@@ -420,14 +428,14 @@ async def export_json(
     sms_stmt = (
         select(SMS)
         .where(SMS.user_id == current_user.id, SMS.normalized_address == normalized_address)
-        .order_by(SMS.date_ms)
+        .order_by(SMS.date_ms, SMS.id)
     )
     sms_results = (await session.execute(sms_stmt)).scalars().all()
 
     mms_stmt = (
         select(MMS)
         .where(MMS.user_id == current_user.id, MMS.normalized_address == normalized_address)
-        .order_by(MMS.date_ms)
+        .order_by(MMS.date_ms, MMS.id)
     )
     mms_results = (await session.execute(mms_stmt)).scalars().all()
 
@@ -479,7 +487,7 @@ async def export_media(
         .join(MMS)
         .where(MMS.user_id == current_user.id, MMS.normalized_address == normalized_address)
         .where(MMSPart.data.isnot(None))
-        .order_by(MMS.date_ms)
+        .order_by(MMS.date_ms, MMS.id)
     )
     
     # Use yield_per to stream results from the database, preventing OOM
@@ -523,13 +531,16 @@ async def export_media(
 @router.post("/sync")
 async def trigger_sync(current_user: User = Depends(get_current_user)):
     """Manually trigger the ingestion pipeline (runs in background)."""
-    start_sync(current_user.id)
+    try:
+        await start_sync(current_user.id)
+    except AlreadyImporting as error:
+        raise HTTPException(status_code=409, detail=str(error))
     return {"message": "Sync started", "status": "running"}
 
 
 @router.get("/sync/status", response_model=SyncStatusResponse)
 async def get_sync_status_endpoint(current_user: User = Depends(get_current_user)):
-    """Get the current sync status for the current user."""
+    """Get the current sync status for the current user. An upload that is running is shown instead."""
     return await get_sync_status(current_user.id)
 
 
@@ -543,19 +554,26 @@ async def upload_xml(
     # File or Form parameters would make FastAPI store the whole file before it checks the login
     await session.close()  # a large file can take hours to arrive, too long to keep a database connection
 
-    from app.services.pipeline import ingest_sms_mms_file, ingest_calls_file
+    added = {}
     try:
-        async with receive_backup(request) as (backup, file_type):
+        # From here on no other import can start, so that a large file isn't sent in vain
+        async with (
+            upload_progress(current_user.id) as progress,
+            receive_backup(request, progress.show) as (backup, file_type),
+        ):
+            added = progress.added
             if file_type == "calls":
-                call_count = await ingest_calls_file(backup, current_user.id)
+                call_count = await ingest_calls_file(backup, current_user.id, progress)
                 logger.info(f"User {current_user.username} manually uploaded a Calls XML backup ({call_count} calls).")
                 return {"message": "Calls ingested successfully", "calls": call_count}
             else:
-                sms_count, mms_count = await ingest_sms_mms_file(backup, current_user.id)
+                sms_count, mms_count = await ingest_sms_mms_file(backup, current_user.id, progress)
                 logger.info(f"User {current_user.username} manually uploaded an SMS/MMS XML backup ({sms_count} SMS, {mms_count} MMS).")
                 return {"message": "SMS/MMS ingested successfully", "sms": sms_count, "mms": mms_count}
     except HTTPException:
         raise
+    except AlreadyImporting as error:
+        raise HTTPException(status_code=409, detail=str(error))
     except Exception as e:
         logger.exception("Manual upload ingestion failed")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=describe_failed_upload(e, added))

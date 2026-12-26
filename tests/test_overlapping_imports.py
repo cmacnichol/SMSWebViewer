@@ -1,22 +1,22 @@
-"""Two imports of the same person's messages at once, such as an upload during a scheduled sync.
+"""Two imports of the same person's messages at once.
 
-Each import first checks which messages are already stored, then saves the others. They overlap when
-one saves its messages after the other has checked, so that is the order these tests arrange. The
+The user's lock prevents that, unless the connection that holds it breaks, see test_one_import_at_a_time.py. These
+tests don't use the lock. Each import first checks which messages are already stored, then saves the others. They
+overlap when one saves its messages after the other has checked, so that is the order these tests arrange. The
 backups have no plain texts, because on SQLite saving one makes any other import wait, before it checks.
 """
 
-import asyncio
 import base64
 import itertools
 import xml.etree.ElementTree as ET
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import async_session_maker, engine
+from app.core.database import async_session_maker
 from app.models.mms import MMS, MMSPart
-from app.services.pipeline import ingest_sms_mms_file
+from app.services.pipeline import Progress, ingest_sms_mms_file
 
 from tests.support import ADA, get_json
 
@@ -31,6 +31,10 @@ def import_messages(admin, tmp_path):
 
     This is the step that uploads and scheduled syncs share.
     """
+
+    async def forget(stats):
+        pass
+
     user_id = get_json(admin, "/api/user/me")["id"]
     file_numbers = itertools.count()
 
@@ -43,7 +47,8 @@ def import_messages(admin, tmp_path):
             ET.SubElement(mms, "part", ct="text/plain", name=words, text=message)
         path = tmp_path / f"{next(file_numbers)}.xml"
         ET.ElementTree(backup).write(path)
-        _, new_messages = await ingest_sms_mms_file(path, user_id)
+        with path.open("rb") as file:
+            _, new_messages = await ingest_sms_mms_file(file, user_id, Progress(forget))
         return new_messages
 
     return run
@@ -110,33 +115,3 @@ def test_overlapping_imports_store_each_attachment_once(
 def test_importing_the_same_backup_again_adds_no_attachments(live_app, import_messages, stored):
     assert [live_app.run(import_messages("123")) for _ in range(2)] == [3, 0]
     assert stored() == {message: _attachments(message) for message in "123"}
-
-
-@pytest.mark.skipif(engine.dialect.name == "sqlite", reason="on SQLite only one import can save at a time")
-def test_overlapping_imports_in_opposite_order_both_finish(live_app, import_messages, before_saving, stored):
-    """Neither may hold messages the other needs while waiting for messages the other holds."""
-    oldest_first = [str(number) for number in range(600)]  # more than are saved at a time
-
-    async def one_import_waits():
-        waiting = text(
-            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
-        )
-        while True:
-            async with engine.connect() as connection:
-                if await connection.scalar(waiting):
-                    return
-            await asyncio.sleep(0.01)
-
-    async def import_both():
-        async with asyncio.TaskGroup() as imports:
-            started = []
-
-            async def start_second():
-                started.append(imports.create_task(import_messages(reversed(oldest_first))))
-                await one_import_waits()
-
-            before_saving(2, start_second)
-            return await import_messages(oldest_first), await started[0]
-
-    assert live_app.run(import_both()) == (600, 0)
-    assert stored() == {message: _attachments(message) for message in oldest_first}
