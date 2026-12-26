@@ -23,9 +23,13 @@ window.fetch = async function(...args) {
 let currentContact = null;
 let contactsData = [];
 let conversationData = null; // all messages of the open conversation, once they have arrived
+let callsData = null; // the same for its calls
 let currentMessagesToRender = [];
+let lastRequest = 0; // numbers the requests for contacts and conversations, in the order they are made
 let latestView = 0; // see startView
+let latestContacts = 0; // the number of the request that the contact list comes from
 let messageToShow = null; // the search result to jump to in the open conversation, once it has arrived
+let jump = null; // a promise that ends when the page has scrolled to that search result
 let renderedCount = 0;
 const CHUNK_SIZE = 50;
 let maxUploadGB = null; // set by the server
@@ -86,11 +90,15 @@ async function fetchSyncStatus() {
 
 // Call this before loading a conversation or a search, so that nothing is left of the previous one.
 // Answers can arrive in any order. Use one only if `latestView` is still the number returned here.
+// A refresh has a higher number, which `latestView` becomes once its answer is used.
 function startView(contact) {
     currentContact = contact;
     conversationData = null;
+    callsData = null;
     currentMessagesToRender = [];
-    return ++latestView;
+    jump = null;
+    latestView = ++lastRequest;
+    return latestView;
 }
 
 // ---- Global Search ----
@@ -180,16 +188,82 @@ async function loadGlobalResult(normalizedAddress, targetMsgId) {
     await selectContact(normalizedAddress, targetMsgId);
 }
 
+// ---- Refreshing Lists ----
+// Waits until a list is shown. A hidden one, such as the conversation on a phone that shows the contacts,
+// can't be measured or scrolled.
+function shown(list) {
+    return new Promise(resolve => {
+        if (list.clientHeight) return resolve();
+        const observer = new ResizeObserver(() => {
+            if (!list.clientHeight) return;
+            observer.disconnect();
+            resolve();
+        });
+        observer.observe(list);
+    });
+}
+
+// The newest contact is at the top, the newest message or call at the bottom
+function atNewest(list) {
+    if (list === contactList) return list.scrollTop === 0;
+    return list.scrollHeight - list.clientHeight - list.scrollTop < 50;
+}
+
+function updateRow(old, row) {
+    if (old.isEqualNode(row)) return;
+    old.className = row.className;
+    old.replaceChildren(...row.childNodes);
+}
+
+// Changes a list to these rows without moving what someone is looking at, or keeps them at the newest row.
+// A row with the same id as before isn't replaced but updated, so it keeps its focus and open attachments.
+function updateList(list, rows, update = updateRow) {
+    const newestRow = () => list === contactList ? list.firstElementChild : list.lastElementChild;
+    const oldNewestRow = atNewest(list) ? newestRow() : null;
+    const focused = document.activeElement;
+    const top = (node) => node.getBoundingClientRect().top;
+    const oldRows = [...list.children].filter(row => row.id);
+    const inView = oldRows.filter(row => row.getBoundingClientRect().bottom > top(list))
+        .map(row => ({ row, top: top(row) }));
+
+    const oldById = new Map(oldRows.map(row => [row.id, row]));
+    rows = rows.map(row => {
+        const old = oldById.get(row.id);
+        if (old) update(old, row);
+        return old || row;
+    });
+    const staying = new Set(rows);
+    for (const node of [...list.childNodes]) {
+        if (!staying.has(node)) node.remove();
+    }
+    const moved = new Set();
+    let next = list.firstChild;
+    for (const row of rows) {
+        if (row === next) {
+            next = row.nextSibling;
+        } else {
+            list.insertBefore(row, next);
+            moved.add(row);
+        }
+    }
+
+    // A row that moves loses the keyboard focus
+    if (focused !== document.activeElement && list.contains(focused)) focused.focus({ preventScroll: true });
+    if (oldNewestRow && oldNewestRow !== newestRow()) {
+        list.scrollTop = list === contactList ? 0 : list.scrollHeight;
+        return;
+    }
+    if (oldNewestRow && list !== contactList) inView.reverse(); // it is at the bottom, and should stay in view
+    const place = inView.find(({ row }) => staying.has(row) && !moved.has(row));
+    const distance = place ? top(place.row) - place.top : 0;
+    if (distance) list.scrollTop += distance; // even adding 0 would stop a scroll that is still going on
+}
+
 // ---- Messages Tab Rendering ----
-function renderContacts(contacts) {
-    // Rebuilding the list drops keyboard focus, so remember which contact had it
-    const focusedAddress = contactList.contains(document.activeElement)
-        ? document.activeElement.dataset.address
-        : undefined;
+async function renderContacts(contacts) {
+    await shown(contactList);
+    if (contacts !== contactsData) return; // there are newer ones
 
-    let rowToFocus = null;
-
-    contactList.innerHTML = '';
     if (contacts.length === 0) {
         contactList.innerHTML = `
             <li class="empty-state">
@@ -198,8 +272,9 @@ function renderContacts(contacts) {
             </li>`;
         return;
     }
-    contacts.forEach(c => {
+    updateList(contactList, contacts.map(c => {
         const li = document.createElement('li');
+        li.id = `contact-row-${c.normalized_address}`;
         li.className = 'list-group-item d-flex justify-content-between align-items-center';
         if (currentContact === c.normalized_address) li.classList.add('active');
         li.setAttribute('role', 'button');
@@ -217,14 +292,8 @@ function renderContacts(contacts) {
                 selectContact(c.normalized_address);
             }
         });
-        contactList.appendChild(li);
-        if (focusedAddress !== undefined && c.normalized_address === focusedAddress) {
-            rowToFocus = li;
-        }
-    });
-
-    // Focus only once the list is complete, or the scroll position jumps
-    if (rowToFocus) rowToFocus.focus({ preventScroll: true });
+        return li;
+    }));
 }
 
 function renderMessages(messages, append = false, forceChunkSize = null) {
@@ -248,11 +317,24 @@ function renderMessages(messages, append = false, forceChunkSize = null) {
     const currentChunkSize = forceChunkSize || CHUNK_SIZE;
     const startIdx = Math.max(0, endIdx - currentChunkSize);
     const chunk = messages.slice(startIdx, endIdx);
-    
-    const fragment = document.createDocumentFragment();
-    let prevMsg = null;
+    const fragment = messageRows(chunk, startIdx === 0 || !append);
 
     const oldScrollHeight = chatWindow.scrollHeight;
+
+    if (append) {
+        chatWindow.insertBefore(fragment, chatWindow.firstChild);
+        chatWindow.scrollTop = chatWindow.scrollHeight - oldScrollHeight;
+    } else {
+        chatWindow.appendChild(fragment);
+        chatWindow.scrollTop = chatWindow.scrollHeight;
+    }
+    
+    renderedCount += chunk.length;
+}
+
+function messageRows(chunk, startsWithDate) {
+    const fragment = document.createDocumentFragment();
+    let prevMsg = null;
 
     chunk.forEach((msg, i) => {
         const msgDate = new Date(msg.date_ms);
@@ -262,7 +344,7 @@ function renderMessages(messages, append = false, forceChunkSize = null) {
         if (prevMsg) {
             const prevDateStr = new Date(prevMsg.date_ms).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
             if (dateStr !== prevDateStr) showDate = true;
-        } else if (startIdx === 0 && i === 0 || !append && i === 0) {
+        } else if (startsWithDate) {
             showDate = true;
         }
 
@@ -345,16 +427,39 @@ function renderMessages(messages, append = false, forceChunkSize = null) {
         fragment.appendChild(row);
         prevMsg = msg;
     });
+    return fragment;
+}
 
-    if (append) {
-        chatWindow.insertBefore(fragment, chatWindow.firstChild);
-        chatWindow.scrollTop = chatWindow.scrollHeight - oldScrollHeight;
-    } else {
-        chatWindow.appendChild(fragment);
-        chatWindow.scrollTop = chatWindow.scrollHeight;
+// Shows what a refresh has changed in the open conversation
+async function updateMessages(messages) {
+    await jump;
+    await shown(chatWindow);
+    if (messages !== conversationData) return; // there are newer ones, or something else is open
+
+    filterMessages();
+    const total = currentMessagesToRender.length;
+    const oldest = chatWindow.querySelector('.message-row');
+    if (!total || !oldest) {
+        renderMessages(currentMessagesToRender);
+        return;
     }
-    
-    renderedCount += chunk.length;
+    let start = total - Math.max(renderedCount, CHUNK_SIZE);
+    if (!atNewest(chatWindow)) {
+        start = currentMessagesToRender.findIndex(msg => `msg-${msg.source}-${msg.id}` === oldest.id);
+        // Scrolling to the top adds older messages. Someone who is there already can't do that, so add them now
+        if (chatWindow.scrollTop === 0) start -= CHUNK_SIZE;
+    }
+    start = Math.max(0, start);
+    renderedCount = total - start;
+
+    updateList(chatWindow, [...messageRows(currentMessagesToRender.slice(start), true).children], (old, row) => {
+        // A message never changes, but its corners depend on the messages around it
+        const bubble = old.querySelector('.message-bubble');
+        const highlight = bubble.classList.contains('highlight-pulse');
+        old.className = row.className;
+        bubble.className = row.querySelector('.message-bubble').className;
+        bubble.classList.toggle('highlight-pulse', highlight);
+    });
 }
 
 chatWindow.addEventListener('scroll', () => {
@@ -397,8 +502,7 @@ function highlighted(text, search) {
         .map((piece, i) => i % 2 ? make('mark', {}, piece) : piece);
 }
 
-function renderCalls(calls) {
-    callsWindow.innerHTML = '';
+function renderCalls(calls, refresh = false) {
     if (calls.length === 0) {
         callsWindow.innerHTML = `
             <div class="empty-state">
@@ -407,7 +511,7 @@ function renderCalls(calls) {
             </div>`;
         return;
     }
-    calls.forEach(call => {
+    const rows = calls.map(call => {
         const typeMap = {
             1: { label: 'Incoming', cls: 'incoming', icon: 'fa-phone-arrow-down' },
             2: { label: 'Outgoing', cls: 'outgoing', icon: 'fa-phone-arrow-up' },
@@ -416,13 +520,19 @@ function renderCalls(calls) {
         const info = typeMap[call.type] || typeMap[1];
         const duration = call.duration > 0 ? formatDuration(call.duration) : 'No answer';
 
-        callsWindow.appendChild(make('div', { className: 'call-item' },
+        return make('div', { className: 'call-item', id: `call-${call.id}` },
             make('div', { className: `call-icon ${info.cls}` }, make('i', { className: `fas ${info.icon}` })),
             make('div', { className: 'flex-grow-1' },
                 make('div', { style: 'font-weight:500; font-size:0.85rem;' }, info.label),
                 make('div', { style: 'font-size:0.75rem; color:var(--text-secondary);' }, call.readable_date || formatTimestamp(call.date_ms))),
-            make('div', { style: 'font-size:0.8rem; color:var(--text-secondary);' }, duration)));
+            make('div', { style: 'font-size:0.8rem; color:var(--text-secondary);' }, duration));
     });
+    if (refresh) {
+        updateList(callsWindow, rows);
+        return;
+    }
+    callsWindow.innerHTML = '';
+    rows.forEach(row => callsWindow.appendChild(row));
 }
 
 function updateSyncStatus(data) {
@@ -487,14 +597,10 @@ async function selectContact(normalizedAddress, targetMsgId = null) {
     searchStartDate.value = '';
     searchEndDate.value = '';
     messageToShow = targetMsgId;
-    await loadConversation(normalizedAddress);
-}
-
-// Use this on its own to load the open conversation again. It keeps the search and dates in use.
-async function loadConversation(normalizedAddress) {
     const view = startView(normalizedAddress);
-    // Re-render contacts to update active state
-    renderContacts(contactsData);
+    for (const row of contactList.children) {
+        row.classList.toggle('active', row.dataset.address === normalizedAddress);
+    }
     // Mobile View specific
     document.getElementById('app-container').classList.add('mobile-chat-active');
 
@@ -514,12 +620,33 @@ async function loadConversation(normalizedAddress) {
             <span class="ms-3 text-muted">Loading calls...</span>
         </div>`;
 
+    await loadConversation(normalizedAddress, view);
+}
+
+// Shows what an import has added. Until that arrives, or if it doesn't, everything on the page stays as it is.
+function refreshPage() {
+    loadContacts();
+    if (currentContact) loadConversation(currentContact, ++lastRequest);
+}
+
+function isUnchanged(before, now) {
+    return JSON.stringify(before) === JSON.stringify(now);
+}
+
+// `view` is the number from startView, or a new one to load the open conversation again
+async function loadConversation(normalizedAddress, view) {
     // Load conversation
     try {
         const messages = await fetchConversation(normalizedAddress);
-        if (view !== latestView) return;
-        conversationData = messages;
-        applyFilters();
+        if (view < latestView) return;
+        latestView = view;
+        if (!conversationData) {
+            conversationData = messages;
+            applyFilters();
+        } else if (!isUnchanged(conversationData, messages)) {
+            conversationData = messages;
+            updateMessages(messages);
+        }
         
         const targetMsgId = messageToShow;
         messageToShow = null;
@@ -540,9 +667,11 @@ async function loadConversation(normalizedAddress) {
                 renderMessages(currentMessagesToRender, true, actualRendered);
                 
                 // Scroll to target
-                setTimeout(() => {
+                jump = new Promise(done => setTimeout(() => {
+                    setTimeout(done, 3000); // if there is nothing to scroll, or the browser has no `scrollend`
                     const el = document.getElementById(`msg-${targetMsgId}`);
                     if (el) {
+                        chatWindow.addEventListener('scrollend', done, { once: true });
                         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
                         const bubble = el.querySelector('.message-bubble');
                         if (bubble) {
@@ -552,7 +681,7 @@ async function loadConversation(normalizedAddress) {
                     } else {
                         console.debug(`[GlobalSearch Jump] Element msg-${targetMsgId} not found in DOM!`);
                     }
-                }, 100);
+                }, 100));
             }
         }
         
@@ -564,10 +693,14 @@ async function loadConversation(normalizedAddress) {
     // Load calls
     try {
         const calls = await fetchCalls(normalizedAddress);
-        if (view === latestView) renderCalls(calls);
+        if (view !== latestView || isUnchanged(callsData, calls)) return;
+        const refresh = callsData?.length > 0;
+        callsData = calls;
+        if (refresh) await shown(callsWindow);
+        if (calls === callsData) renderCalls(calls, refresh);
     } catch (e) {
         console.error(e);
-        if (view === latestView) callsWindow.innerHTML = '<div class="empty-state"><p>Failed to load calls</p></div>';
+        if (view === latestView && !callsData) callsWindow.innerHTML = '<div class="empty-state"><p>Failed to load calls</p></div>';
     }
 }
 
@@ -615,8 +748,7 @@ xmlUploadInput.addEventListener('change', async (e) => {
         
         if (res.ok) {
             alert(`Upload complete! ${data.message}`);
-            await loadContacts();
-            if (currentContact) loadConversation(currentContact);
+            refreshPage();
         } else {
             const reason = res.status === 413 ? 'The file is too large.' : 'Unknown error';
             alert(`Upload failed: ${data.detail || reason}`);
@@ -635,26 +767,18 @@ async function triggerSync() {
     syncBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Syncing...';
     try {
         await fetch(`${API_BASE}/sync`, { method: 'POST' });
-        // Poll for completion
-        const pollInterval = setInterval(async () => {
-            const status = await fetchSyncStatus();
+        // Ask again only after the last answer, which can take longer than the time in between
+        let status = null;
+        while (!status?.status || status.status === 'running') {
+            await new Promise(resolve => setTimeout(resolve, 2000));
+            status = await fetchSyncStatus().catch(e => console.error(e));
             updateSyncStatus(status);
-            if (status && status.status !== 'running') {
-                clearInterval(pollInterval);
-                syncBtn.disabled = false;
-                syncBtn.innerHTML = '<i class="fas fa-sync-alt"></i> Sync Now';
-                
-                if (status.status === 'success') {
-                    // Soft refresh data
-                    await loadContacts();
-                    if (currentContact) {
-                        loadConversation(currentContact);
-                    }
-                } else if (status.status === 'error') {
-                    alert('Sync failed: ' + status.error);
-                }
-            }
-        }, 2000);
+        }
+        syncBtn.disabled = false;
+        syncBtn.innerHTML = '<i class="fas fa-sync-alt"></i> Sync Now';
+
+        if (status.status === 'error') alert('Sync failed: ' + status.error);
+        refreshPage(); // also after an error, because the messages may have arrived before the calls failed
     } catch (e) {
         console.error(e);
         syncBtn.disabled = false;
@@ -663,11 +787,16 @@ async function triggerSync() {
 }
 
 async function loadContacts() {
+    const request = ++lastRequest;
     const search = contactSearch.value.trim();
     const filter = contactFilter.value;
     try {
-        contactsData = await fetchContacts(search, filter);
-        renderContacts(contactsData);
+        const contacts = await fetchContacts(search, filter);
+        // Answers can arrive in any order, and after the text or filter has changed again
+        if (request < latestContacts || search !== contactSearch.value.trim() || filter !== contactFilter.value) return;
+        latestContacts = request;
+        contactsData = contacts;
+        renderContacts(contacts);
     } catch (e) {
         console.error('Failed to load contacts:', e);
     }
@@ -694,7 +823,11 @@ document.getElementById('btn-mobile-back')?.addEventListener('click', () => {
 
 function applyFilters() {
     if (!conversationData) return; // they are applied when the messages arrive
+    filterMessages();
+    renderMessages(currentMessagesToRender);
+}
 
+function filterMessages() {
     const term = conversationSearch.value.toLowerCase();
     const startVal = searchStartDate.value;
     const endVal = searchEndDate.value;
@@ -713,8 +846,6 @@ function applyFilters() {
         if (endMs && msg.date_ms > endMs) return false;
         return true;
     });
-
-    renderMessages(currentMessagesToRender);
 }
 
 conversationSearch.addEventListener('input', applyFilters);
