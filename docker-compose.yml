@@ -13,6 +13,7 @@ services:
       - GCP_CLIENT_SECRET=${GCP_CLIENT_SECRET:-}
       - OAUTH_REDIRECT_URI=${OAUTH_REDIRECT_URI:-http://localhost:8000/api/auth/callback}
       - DEFAULT_COUNTRY_CODE=${DEFAULT_COUNTRY_CODE:-US}
+      - ALLOW_PRIVATE_NOTIFICATION_ADDRESSES=${ALLOW_PRIVATE_NOTIFICATION_ADDRESSES:-false}
       - APP_HOST=0.0.0.0
       - APP_PORT=8000
       - MAX_UPLOAD_GB=${MAX_UPLOAD_GB:-4}
@@ -46,6 +47,8 @@ services:
       - GCP_CLIENT_SECRET=${GCP_CLIENT_SECRET:-}
       # Must match the web app, or the same message is stored twice
       - DEFAULT_COUNTRY_CODE=${DEFAULT_COUNTRY_CODE:-US}
+      # Also needed here, because the worker sends the alerts for scheduled syncs
+      - ALLOW_PRIVATE_NOTIFICATION_ADDRESSES=${ALLOW_PRIVATE_NOTIFICATION_ADDRESSES:-false}
       # Time zone for sync schedules
       - TZ=${TZ:-UTC}
     restart: unless-stopped

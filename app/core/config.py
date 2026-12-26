@@ -66,6 +66,10 @@ class Settings(BaseSettings):
     OIDC_CLIENT_SECRET: str = ""
     OIDC_ISSUER_URL: str = ""
 
+    # Whether notifications may go to private and local network addresses. Off by default, because
+    # any user could otherwise make the app send requests to other devices on the owner's network.
+    ALLOW_PRIVATE_NOTIFICATION_ADDRESSES: bool = False
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

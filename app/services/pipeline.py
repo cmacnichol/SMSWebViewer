@@ -15,6 +15,7 @@ from app.models.config import AppConfig
 from app.services.dedup import bulk_insert_calls, bulk_insert_mms, bulk_insert_sms
 from app.services.gdrive import download_xml
 from app.services.normalization import compute_hash, normalize_phone
+from app.services.notifier import notify_in_background
 from app.services.xml_parser import parse_calls_xml, parse_sms_mms_xml
 
 logger = logging.getLogger(__name__)
@@ -216,13 +217,11 @@ async def run_ingestion_pipeline(user_id: str) -> None:
         logger.info(f"Pipeline complete for {user_id}: {sms_count} SMS, {mms_count} MMS, {call_count} calls")
 
         if config.notify_on_success and (sms_count > 0 or mms_count > 0 or call_count > 0):
-            from app.services.notifier import send_notification
-            import asyncio
-            asyncio.create_task(send_notification(
+            notify_in_background(
                 title="SMS Web Viewer Sync",
                 body=f"Successfully synced {sms_count} SMS, {mms_count} MMS, and {call_count} calls.",
                 notification_urls=config.notification_urls
-            ))
+            )
 
     except Exception as e:
         _last_sync[user_id].update({
@@ -231,19 +230,20 @@ async def run_ingestion_pipeline(user_id: str) -> None:
             "error": str(e),
         })
         
+        # Before saving the status, which can fail too if the database is the problem
+        if 'config' in locals() and config and getattr(config, 'notify_on_failure', False):
+            # Only the first line, because a database error goes on with the values it was saving
+            reason = str(e).partition("\n")[0]
+            notify_in_background(
+                title="SMS Web Viewer Sync Failed",
+                body=f"Sync failed for user {user_id}:\n{reason}",
+                notification_urls=getattr(config, 'notification_urls', None)
+            )
+
         await _update_db_status(user_id, "error", error=str(e))
         
         logger.exception(f"Ingestion pipeline failed for {user_id}: {e}")
         
-        if 'config' in locals() and config and getattr(config, 'notify_on_failure', False):
-            from app.services.notifier import send_notification
-            import asyncio
-            asyncio.create_task(send_notification(
-                title="SMS Web Viewer Sync Failed",
-                body=f"Sync failed for user {user_id}:\n{str(e)}",
-                notification_urls=getattr(config, 'notification_urls', None)
-            ))
-            
         raise
     finally:
         if xml_path:

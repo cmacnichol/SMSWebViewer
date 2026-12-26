@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.database import async_session_maker
 from app.models.config import AppConfig
+from app.services.notifier import notify_in_background
 
 logger = logging.getLogger(__name__)
 
@@ -60,13 +61,11 @@ async def get_credentials(session: AsyncSession, user_id: str) -> Credentials:
                 
                 # Send notification if configured
                 if getattr(config, 'notify_on_failure', False) and getattr(config, 'notification_urls', None):
-                    from app.services.notifier import send_notification
-                    import asyncio
-                    asyncio.create_task(send_notification(
+                    notify_in_background(
                         title="SMS Web Viewer - Action Required",
                         body="Your Google Drive authentication token has expired. Please log in to the web interface and re-authenticate.",
                         notification_urls=config.notification_urls
-                    ))
+                    )
                 raise ValueError("Google Drive authentication token expired. Please re-authenticate.")
             else:
                 raise

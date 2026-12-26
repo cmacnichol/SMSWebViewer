@@ -1,5 +1,6 @@
 """Async SQLAlchemy engine, session factory, and database initialization."""
 
+import logging
 from collections.abc import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import (
@@ -13,6 +14,9 @@ from app.core.startup_lock import startup_lock
 
 _settings = get_settings()
 
+# Its debug lines contain every value that is saved, such as messages and notification addresses
+logging.getLogger("aiosqlite").setLevel(logging.INFO)
+
 # Build engine kwargs — SQLite requires check_same_thread=False
 _connect_args: dict = {}
 if _settings.DATABASE_URL.startswith("sqlite"):
@@ -21,6 +25,7 @@ if _settings.DATABASE_URL.startswith("sqlite"):
 engine = create_async_engine(
     _settings.DATABASE_URL,
     echo=False,
+    hide_parameters=True,  # errors are logged, and the values can be messages, tokens or passwords
     connect_args=_connect_args,
 )
 
