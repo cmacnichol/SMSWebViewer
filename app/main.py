@@ -17,7 +17,7 @@ from app.api.routes import router as main_router
 from app.api.auth import router as gdrive_auth_router
 from app.api.user_auth import router as user_auth_router
 from app.api.gdrive import router as gdrive_router
-from app.core.config import get_settings
+from app.core.config import get_settings, require_private_signing_key
 from app.core.database import init_db
 from app.core.mcp_server import mcp
 
@@ -29,6 +29,9 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+# Checked here because only the web app signs and verifies logins. The worker doesn't need the key.
+require_private_signing_key(get_settings())
 
 
 @asynccontextmanager

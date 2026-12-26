@@ -141,7 +141,32 @@ You can configure the application by passing environment variables either via an
 - `DEFAULT_COUNTRY_CODE` - The two-letter ISO country code used for normalizing phone numbers (default: `US`). Set it before your first import, and give the web app and the worker the same value. If the value differs or changes later, messages you already have can be stored a second time under a different number.
 - `TZ` - The time zone for sync schedules, such as `Europe/London` or `America/New_York` (default: `UTC`). Set it on the worker. With the default, "Daily at 2 AM" means 2 AM UTC.
 - `AUTH_MODE` - Set to `BASIC` to enable password-based user authentication, or `NONE` to disable auth (default: `NONE`).
-- `SECRET_KEY` - Used for signing JWTs when authentication is enabled. Make sure to change this in production!
+- `SECRET_KEY` - The private key that signs logins. Required unless `AUTH_MODE` is `NONE`. See [Signing Key](#signing-key).
+
+### Signing Key
+
+With login on, anyone who knows your `SECRET_KEY` can log in as any user. The app therefore won't start if the key is missing, shorter than 32 characters, or an example that was published with this project.
+
+Create a key with:
+```bash
+openssl rand -hex 32
+```
+If you don't have `openssl`, Docker can create one:
+```bash
+docker run --rm python:3.11-slim python -c "import secrets; print(secrets.token_hex(32))"
+```
+Add `AUTH_MODE=BASIC` and `SECRET_KEY=<your key>` to your `.env` file, and check that the web app in your `docker-compose.yml` is given both. The worker doesn't need them.
+```yaml
+      AUTH_MODE: ${AUTH_MODE:-NONE}
+      SECRET_KEY: ${SECRET_KEY:-}
+```
+Keep the same key from then on. Changing it logs everyone out.
+
+### Docker Secrets
+
+Private settings can also come from [Docker secrets](https://docs.docker.com/engine/swarm/secrets/) named after them: `secret_key`, `database_url`, `gcp_client_id`, `gcp_client_secret`, `oidc_client_id` and `oidc_client_secret`. If a setting is given both ways, the secret is used.
+
+The app won't start if a secret can't be read. It runs as `appuser`, so if you mount your own files in `/run/secrets`, that user must be able to read them.
 
 ## Installation (Docker Compose)
 
@@ -166,7 +191,7 @@ A `docker-stack.yml` is provided in the repository.
 2. **Create Docker Secrets**:
    To secure your credentials, define the following Docker secrets:
    ```bash
-   echo "your_super_secret_key" | docker secret create secret_key -
+   openssl rand -hex 32 | docker secret create secret_key -
    echo "postgresql+asyncpg://postgres:your_db_password@db:5432/smsviewer" | docker secret create database_url -
    
    # Optional: Google OAuth or OIDC secrets
