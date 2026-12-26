@@ -124,7 +124,6 @@ def live_app(_work_outside_the_repo):
     security.pwd_context.update(bcrypt__rounds=4)  # the slow default protects real passwords only
     database = _temporary_postgres_database() if POSTGRES_SERVER else contextlib.nullcontext()
     with database, pytest.MonkeyPatch.context() as patch:
-        patch.setattr("app.api.routes.Path", _path_in_sandbox)
         patch.setattr("app.services.gdrive.Path", _path_in_sandbox)
         with LiveApp(app, on_stop=engine.dispose) as running:
             yield running

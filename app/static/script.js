@@ -26,6 +26,7 @@ let conversationData = [];
 let currentMessagesToRender = [];
 let renderedCount = 0;
 const CHUNK_SIZE = 50;
+let maxUploadGB = null; // set by the server
 
 // DOM Elements
 const contactList = document.getElementById('contact-list');
@@ -572,13 +573,12 @@ xmlUploadInput.addEventListener('change', async (e) => {
     const file = e.target.files[0];
     if (!file) return;
 
-    // Client-side size guard — mirrors the server-side 4 GB limit
-    const MAX_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024; // 4 GB
-    if (file.size > MAX_UPLOAD_BYTES) {
+    // The server checks this too, but could only answer after receiving a lot of data
+    if (maxUploadGB && file.size > maxUploadGB * 1024 ** 3) {
         const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
         alert(
             `❌ File too large\n\n` +
-            `"${file.name}" is ${sizeMB} MB, which exceeds the maximum upload size of 4 GB.\n\n` +
+            `"${file.name}" is ${sizeMB} MB, which exceeds the maximum upload size of ${maxUploadGB} GB.\n\n` +
             `Please split the backup into smaller files and try again.`
         );
         xmlUploadInput.value = '';
@@ -603,14 +603,16 @@ xmlUploadInput.addEventListener('change', async (e) => {
             method: 'POST',
             body: formData
         });
-        const data = await res.json();
+        // A proxy in front of the app can refuse a large file with a web page instead of JSON
+        const data = await res.json().catch(() => ({}));
         
         if (res.ok) {
             alert(`Upload complete! ${data.message}`);
             await loadContacts();
             if (currentContact) selectContact(currentContact);
         } else {
-            alert(`Upload failed: ${data.detail || 'Unknown error'}`);
+            const reason = res.status === 413 ? 'The file is too large.' : 'Unknown error';
+            alert(`Upload failed: ${data.detail || reason}`);
         }
     } catch (err) {
         alert("Upload failed: " + err.message);
@@ -1204,6 +1206,8 @@ document.getElementById('btn-copy-token')?.addEventListener('click', async () =>
             document.getElementById('user-menu').style.display = 'block';
             document.getElementById('btn-show-login').style.display = 'none';
             document.getElementById('user-name-display').textContent = me.username;
+            maxUploadGB = me.max_upload_gb;
+            manualUploadBtn.title = `Upload an XML backup file. Maximum file size: ${maxUploadGB} GB.`;
             
             if (me.role === 'admin') {
                 document.getElementById('global-token-container').classList.remove('d-none');

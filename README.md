@@ -137,6 +137,7 @@ You can configure the application by passing environment variables either via an
 - `DATABASE_URL` - Connection string for the database (default: `sqlite+aiosqlite:////data/smsviewer.db`). Useful if you wish to connect to an external PostgreSQL database instead of the embedded SQLite.
 - `APP_HOST` - The host IP the web server binds to (default: `0.0.0.0`).
 - `APP_PORT` - The internal port the web server listens on (default: `8000`).
+- `MAX_UPLOAD_GB` - The largest backup that can be uploaded from the web page, in GB (default: `4`). It doesn't affect Google Drive sync. While a file arrives, it needs as much free space in the container's `/tmp` folder. Importing it then needs memory for all its pictures and other attachments at once, so check that you have enough before you raise the limit. If you use a reverse proxy, it may have a lower limit of its own, such as `client_max_body_size` in Nginx.
 - `OAUTH_REDIRECT_URI` - The callback URI for Google OAuth. Must exactly match your GCP setting (default: `http://localhost:8000/api/auth/callback`).
 - `DEFAULT_COUNTRY_CODE` - The two-letter ISO country code used for normalizing phone numbers (default: `US`). Set it before your first import, and give the web app and the worker the same value. If the value differs or changes later, messages you already have can be stored a second time under a different number.
 - `TZ` - The time zone for sync schedules, such as `Europe/London` or `America/New_York` (default: `UTC`). Set it on the worker. With the default, "Daily at 2 AM" means 2 AM UTC.
