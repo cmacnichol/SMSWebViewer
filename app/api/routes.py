@@ -1,7 +1,6 @@
 """FastAPI REST API routes for the SMS Web Viewer."""
 
 import asyncio
-import aiofiles
 import csv
 import io
 import json
@@ -11,10 +10,9 @@ import zipfile
 import shutil
 import tempfile
 import os
-from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, File, Form, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, BackgroundTasks
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import desc, distinct, func, or_, select, union_all
@@ -22,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_session
+from app.core.request_limits import receive_backup
 from app.core.security import get_current_user
 from app.models.user import User
 from app.models.call import Call
@@ -33,8 +32,22 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["api"])
 
-# 4 GB upload size limit
-MAX_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024
+# Describes the upload form in the API docs, because upload_xml() reads the form itself
+UPLOAD_FORM = {
+    "required": True,
+    "content": {
+        "multipart/form-data": {
+            "schema": {
+                "type": "object",
+                "required": ["file", "file_type"],
+                "properties": {
+                    "file": {"type": "string", "format": "binary"},
+                    "file_type": {"type": "string", "description": "calls, or sms for texts and picture messages"},
+                },
+            }
+        }
+    },
+}
 
 
 # ---------------------------------------------------------------------------
@@ -490,46 +503,29 @@ async def get_sync_status_endpoint(current_user: User = Depends(get_current_user
     return await get_sync_status(current_user.id)
 
 
-@router.post("/upload")
+@router.post("/upload", openapi_extra={"requestBody": UPLOAD_FORM})
 async def upload_xml(
     request: Request,
-    file: UploadFile = File(...),
-    file_type: str = Form(...),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
 ):
-    """Manually upload and ingest an XML backup. Maximum file size: 4 GB."""
-    # Enforce 4 GB size limit by streaming in chunks
-    temp_path = Path(f"/tmp/manual_upload_{current_user.id}_{file.filename}")
-    bytes_written = 0
-    chunk_size = 1024 * 1024  # 1 MB chunks
+    """Manually upload and ingest an XML backup, up to the size set by MAX_UPLOAD_GB."""
+    # File or Form parameters would make FastAPI store the whole file before it checks the login
+    await session.close()  # a large file can take hours to arrive, too long to keep a database connection
 
+    from app.services.pipeline import ingest_sms_mms_file, ingest_calls_file
     try:
-        async with aiofiles.open(temp_path, "wb") as buffer:
-            while True:
-                chunk = await file.read(chunk_size)
-                if not chunk:
-                    break
-                bytes_written += len(chunk)
-                if bytes_written > MAX_UPLOAD_BYTES:
-                    raise HTTPException(
-                        status_code=413,
-                        detail=f"File too large. Maximum upload size is {MAX_UPLOAD_BYTES // (1024**3)} GB."
-                    )
-                await buffer.write(chunk)
-
-        from app.services.pipeline import ingest_sms_mms_file, ingest_calls_file
-        if file_type == "calls":
-            call_count = await ingest_calls_file(temp_path, current_user.id)
-            logger.info(f"User {current_user.username} manually uploaded a Calls XML backup ({call_count} calls).")
-            return {"message": "Calls ingested successfully", "calls": call_count}
-        else:
-            sms_count, mms_count = await ingest_sms_mms_file(temp_path, current_user.id)
-            logger.info(f"User {current_user.username} manually uploaded an SMS/MMS XML backup ({sms_count} SMS, {mms_count} MMS).")
-            return {"message": "SMS/MMS ingested successfully", "sms": sms_count, "mms": mms_count}
+        async with receive_backup(request) as (backup, file_type):
+            if file_type == "calls":
+                call_count = await ingest_calls_file(backup, current_user.id)
+                logger.info(f"User {current_user.username} manually uploaded a Calls XML backup ({call_count} calls).")
+                return {"message": "Calls ingested successfully", "calls": call_count}
+            else:
+                sms_count, mms_count = await ingest_sms_mms_file(backup, current_user.id)
+                logger.info(f"User {current_user.username} manually uploaded an SMS/MMS XML backup ({sms_count} SMS, {mms_count} MMS).")
+                return {"message": "SMS/MMS ingested successfully", "sms": sms_count, "mms": mms_count}
     except HTTPException:
         raise
     except Exception as e:
         logger.exception(f"Manual upload ingestion failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        temp_path.unlink(missing_ok=True)

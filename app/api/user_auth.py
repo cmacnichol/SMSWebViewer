@@ -73,7 +73,8 @@ async def login_basic(
     user = res.scalar()
     
     if not user or not verify_password(form_data.password, user.password_hash):
-        logger.warning(f"Failed Basic Auth login attempt for username: {form_data.username}")
+        # Shortened because writing a very long line to the log takes seconds, and blocks the app
+        logger.warning(f"Failed Basic Auth login attempt for username: {form_data.username[:100]}")
         raise HTTPException(status_code=400, detail="Incorrect username or password")
         
     logger.info(f"User {user.username} logged in successfully via Basic Auth.")
@@ -159,7 +160,8 @@ async def get_me(current_user: User = Depends(get_current_user)):
         "id": current_user.id,
         "username": current_user.username,
         "role": current_user.role,
-        "auth_mode": settings.AUTH_MODE.upper()
+        "auth_mode": settings.AUTH_MODE.upper(),
+        "max_upload_gb": settings.MAX_UPLOAD_GB
     }
 
 

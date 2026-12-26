@@ -5,7 +5,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Any
+from typing import Any, BinaryIO, Dict
 
 from sqlalchemy import select, update
 
@@ -88,7 +88,7 @@ def make_progress_callback(u_id: str, file_type: str):
     return callback
 
 
-async def ingest_sms_mms_file(xml_path: Path, user_id: str) -> tuple[int, int]:
+async def ingest_sms_mms_file(xml_path: Path | BinaryIO, user_id: str) -> tuple[int, int]:
     """Ingest a local SMS/MMS XML file and return (sms_count, mms_count)."""
     settings = get_settings()
     country = settings.DEFAULT_COUNTRY_CODE
@@ -119,7 +119,7 @@ async def ingest_sms_mms_file(xml_path: Path, user_id: str) -> tuple[int, int]:
     return sms_count, mms_count
 
 
-async def ingest_calls_file(xml_path: Path, user_id: str) -> int:
+async def ingest_calls_file(xml_path: Path | BinaryIO, user_id: str) -> int:
     """Ingest a local Calls XML file and return call_count."""
     settings = get_settings()
     country = settings.DEFAULT_COUNTRY_CODE

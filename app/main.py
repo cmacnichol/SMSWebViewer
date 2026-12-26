@@ -20,6 +20,7 @@ from app.api.gdrive import router as gdrive_router
 from app.core.config import get_settings, require_private_signing_key
 from app.core.database import init_db
 from app.core.mcp_server import mcp
+from app.core.request_limits import RequestSizeLimit
 
 log_level_str = os.environ.get("LOG_LEVEL", "INFO").upper()
 log_level = getattr(logging, log_level_str, logging.INFO)
@@ -61,6 +62,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(RequestSizeLimit)
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
 
 # API routes
