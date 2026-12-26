@@ -20,6 +20,7 @@ from app.api.gdrive import router as gdrive_router
 from app.core.config import get_settings, require_private_signing_key
 from app.core.database import init_db
 from app.core.mcp_server import mcp
+from app.core.request_limits import RequestSizeLimit
 
 log_level_str = os.environ.get("LOG_LEVEL", "INFO").upper()
 log_level = getattr(logging, log_level_str, logging.INFO)
@@ -61,6 +62,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(RequestSizeLimit)
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
 
 # API routes
@@ -69,62 +71,76 @@ app.include_router(gdrive_auth_router)
 app.include_router(user_auth_router)
 app.include_router(gdrive_router)
 
+import uuid
+
+import anyio
+from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse
 from mcp.server.sse import SseServerTransport
 
-sse = SseServerTransport("/mcp/messages/")
-
-import hashlib
-from fastapi import Request, HTTPException, Depends
-from sqlalchemy import select
-from app.models.api_token import ApiToken
-from app.core.database import get_session
-from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.mcp_server import mcp_user_id, mcp_is_global
-
-async def verify_mcp_token(request: Request, db: AsyncSession = Depends(get_session)):
-    auth_header = request.headers.get("Authorization")
-    if not auth_header or not auth_header.startswith("Bearer "):
-        logger.warning(f"MCP connection rejected: Missing or invalid Authorization header from {request.client.host}")
-        raise HTTPException(status_code=401, detail="Missing or invalid Authorization header")
-    
-    token = auth_header[7:]
-    token_hash = hashlib.sha256(token.encode()).hexdigest()
-    
-    stmt = select(ApiToken).where(ApiToken.token_hash == token_hash)
-    api_token = (await db.execute(stmt)).scalar_one_or_none()
-    
-    if not api_token:
-        logger.warning(f"MCP connection rejected: Invalid or expired API token used from {request.client.host}")
-        raise HTTPException(status_code=401, detail="Invalid API Token")
-        
-    mcp_user_id.set(api_token.user_id)
-    mcp_is_global.set(api_token.is_global)
-    return api_token
-
-from fastapi.responses import JSONResponse
 from app.core.database import async_session_maker
+from app.core.mcp_server import mcp_is_global, mcp_user_id
+from app.core.security import check_api_token
+
+# How long a connection that only listens can outlast its token. Messages are refused at once.
+MCP_RECHECK_SECONDS = 5
+
+# The open connections by id, each with what check_mcp_token returned when it was opened
+mcp_connections = {}
+
+
+async def check_mcp_token(request: Request) -> tuple:
+    """Return the token's id, owner and scope, or refuse the request the way the web API does."""
+    async with async_session_maker() as db:
+        api_token, user = await check_api_token(request, db)
+        return api_token.id, user.id, api_token.is_global
+
 
 async def sse_asgi_app(scope, receive, send):
     if scope["type"] != "http": return
     if scope["method"] != "GET":
         response = JSONResponse(status_code=405, content={"detail": "Method Not Allowed"})
         return await response(scope, receive, send)
-        
-    request = Request(scope, receive, send)
-    async with async_session_maker() as db:
-        try:
-            api_token = await verify_mcp_token(request, db)
-            logger.info(f"MCP client connected successfully via SSE (Token belonging to User ID: {api_token.user_id})")
-        except HTTPException as e:
-            response = JSONResponse(status_code=e.status_code, content={"detail": e.detail})
-            return await response(scope, receive, send)
 
-    async with sse.connect_sse(scope, receive, send) as streams:
-        await mcp._mcp_server.run(
-            streams[0],
-            streams[1],
-            mcp._mcp_server.create_initialization_options(),
-        )
+    request = Request(scope, receive, send)
+    access = await check_mcp_token(request)
+    # The tools run with the values set here, not with those of the request that posts a message
+    _, user_id, is_global = access
+    mcp_user_id.set(user_id)
+    mcp_is_global.set(is_global)
+    logger.info(f"MCP client connected successfully via SSE (Token belonging to User ID: {user_id})")
+
+    connection_id = uuid.uuid4().hex
+    transport = SseServerTransport(f"/mcp/messages/{connection_id}")
+
+    async def serve():
+        async with transport.connect_sse(scope, receive, send) as streams:
+            await mcp._mcp_server.run(
+                streams[0],
+                streams[1],
+                mcp._mcp_server.create_initialization_options(),
+            )
+
+    async def may_continue():
+        try:
+            return not await request.is_disconnected() and await check_mcp_token(request) == access
+        except HTTPException:
+            return False
+
+    mcp_connections[connection_id] = access, transport
+    try:
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(serve)
+            await anyio.sleep(MCP_RECHECK_SECONDS)
+            while await may_continue():
+                await anyio.sleep(MCP_RECHECK_SECONDS)
+            tasks.cancel_scope.cancel()
+    finally:
+        del mcp_connections[connection_id]
+
+    logger.info(f"MCP connection ended (Token belonging to User ID: {user_id})")
+    if not await request.is_disconnected():
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 app.mount("/mcp/sse", sse_asgi_app)
 
@@ -133,16 +149,15 @@ async def messages_asgi_app(scope, receive, send):
     if scope["method"] != "POST":
         response = JSONResponse(status_code=405, content={"detail": "Method Not Allowed"})
         return await response(scope, receive, send)
-        
+
     request = Request(scope, receive, send)
-    async with async_session_maker() as db:
-        try:
-            await verify_mcp_token(request, db)
-        except HTTPException as e:
-            response = JSONResponse(status_code=e.status_code, content={"detail": e.detail})
-            return await response(scope, receive, send)
-            
-    await sse.handle_post_message(scope, receive, send)
+    access = await check_mcp_token(request)
+    connection_id = request.url.path.rpartition("/")[2]
+    opened_with, transport = mcp_connections.get(connection_id, (None, None))
+    # Only the token that opened the connection may use it, and only while its owner and scope are the same
+    if opened_with != access:
+        raise HTTPException(status_code=404, detail="Could not find session")
+    await transport.handle_post_message(scope, receive, send)
 
 app.mount("/mcp/messages", messages_asgi_app)
 

@@ -11,6 +11,7 @@ import base64
 import logging
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import BinaryIO
 
 try:
     from defusedxml.ElementTree import DefusedXMLParser
@@ -54,7 +55,7 @@ def _safe_str(val, max_len=None):
     return s
 
 
-def parse_sms_mms_xml(file_path: Path) -> tuple[list[dict], list[dict]]:
+def parse_sms_mms_xml(file_path: Path | BinaryIO) -> tuple[list[dict], list[dict]]:
     """Stream-parse an SMS/MMS backup XML file.
 
     Returns:
@@ -66,7 +67,7 @@ def parse_sms_mms_xml(file_path: Path) -> tuple[list[dict], list[dict]]:
 
     # Use defusedxml parser for protection against XXE attacks
     parser = DefusedXMLParser()
-    for event, elem in ET.iterparse(str(file_path), events=("end",), parser=parser):
+    for event, elem in ET.iterparse(file_path, events=("end",), parser=parser):
         if elem.tag == "sms":
             sms_records.append(
                 {
@@ -147,7 +148,7 @@ def parse_sms_mms_xml(file_path: Path) -> tuple[list[dict], list[dict]]:
     return sms_records, mms_records
 
 
-def parse_calls_xml(file_path: Path) -> list[dict]:
+def parse_calls_xml(file_path: Path | BinaryIO) -> list[dict]:
     """Stream-parse a Call log backup XML file.
 
     Returns:
@@ -157,7 +158,7 @@ def parse_calls_xml(file_path: Path) -> list[dict]:
 
     # Use defusedxml parser for protection against XXE attacks
     parser = DefusedXMLParser()
-    for event, elem in ET.iterparse(str(file_path), events=("end",), parser=parser):
+    for event, elem in ET.iterparse(file_path, events=("end",), parser=parser):
         if elem.tag == "call":
             call_records.append(
                 {

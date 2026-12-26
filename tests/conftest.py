@@ -20,6 +20,7 @@ from pathlib import Path
 import asyncpg
 import httpx
 import pytest
+from playwright.sync_api import sync_playwright
 from sqlalchemy.engine import make_url
 
 from app.core.config import Settings  # importing this reads no settings yet
@@ -124,7 +125,6 @@ def live_app(_work_outside_the_repo):
     security.pwd_context.update(bcrypt__rounds=4)  # the slow default protects real passwords only
     database = _temporary_postgres_database() if POSTGRES_SERVER else contextlib.nullcontext()
     with database, pytest.MonkeyPatch.context() as patch:
-        patch.setattr("app.api.routes.Path", _path_in_sandbox)
         patch.setattr("app.services.gdrive.Path", _path_in_sandbox)
         with LiveApp(app, on_stop=engine.dispose) as running:
             yield running
@@ -179,3 +179,25 @@ def admin_backup(admin):
 def regular_user_backup(regular_user):
     """The regular user has imported a different made-up backup. Returns what each import reported."""
     return import_backup(regular_user, "other-messages.xml"), import_backup(regular_user, "other-calls.xml")
+
+
+@pytest.fixture(scope="module")
+def browser():
+    """The installed Google Chrome, without a window.
+
+    It is stopped after each test file, because nothing can call `asyncio.run` while it is running.
+    """
+    with sync_playwright() as playwright:
+        yield playwright.chromium.launch(channel="chrome")
+
+
+@pytest.fixture
+def page(browser, live_app, admin):
+    """A browser tab in which the admin is logged in. It can reach the app and nothing else.
+
+    Bootstrap comes from another site, so the page has no styling, and its dialogs are always visible.
+    """
+    with browser.new_context(base_url=live_app.url) as context:
+        context.route(lambda url: not url.startswith(live_app.url), lambda route: route.abort())
+        context.add_cookies([{"name": "access_token", "value": admin.cookies["access_token"], "url": live_app.url}])
+        yield context.new_page()

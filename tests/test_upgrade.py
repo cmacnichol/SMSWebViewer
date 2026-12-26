@@ -181,6 +181,7 @@ def test_starting_again_changes_nothing(old_database):
         (ONE_COPY_PER_MESSAGE, "CREATE UNIQUE INDEX ix_mms"),
         (ONE_COPY_PER_MESSAGE, "UPDATE app_config"),
         (ONE_COPY_PER_MESSAGE, "DROP INDEX ix_mms"),
+        (ONE_COPY_PER_MESSAGE, "CREATE INDEX ix_mms_parts"),
     ],
 )
 def test_an_interrupted_upgrade_changes_nothing_and_can_start_again(database, version, last_statement):

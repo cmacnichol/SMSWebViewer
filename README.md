@@ -79,7 +79,7 @@ Then run `docker-compose up -d`. The worker starts once the web app is healthy, 
 - **Fast, Deduplicated Ingestion** - Uses a normalized SQLite database to deduplicate messages and calls based on content hashes. Works seamlessly with multi-GB backups.
 - **Global Full-Text Search** - Instantly search for keywords across all your contacts and conversations simultaneously. Clicking any search result instantly jumps you directly to its original context in the chat thread.
 - **Manual XML Imports** - Easily upload XML files directly from the web interface if you don't want to use Google Drive sync.
-- **Export Capabilities** - Export conversations to CSV, JSON, or beautifully formatted PDFs.
+- **Export Capabilities** - Export conversations to CSV, JSON, or beautifully formatted PDFs. In a CSV, text that a spreadsheet could run as a formula, including any phone number that starts with `+`, has an apostrophe (`'`) in front.
 - **Multi-User Management** - Support for multiple users with configurable permission levels, role-based access control, and password authentication (can be disabled via `AUTH_MODE=NONE`).
 - **AI-Ready (MCP Enabled)** - Built with an integrated Model Context Protocol (FastMCP) server to expose your database to external AI agents securely. Generate personal API tokens directly from the UI.
 - **Full Privacy** - No telemetry. Operates entirely on your local machine using your own Google API credentials.
@@ -138,6 +138,7 @@ You can configure the application by passing environment variables either via an
 - `DATABASE_URL` - Connection string for the database (default: `sqlite+aiosqlite:////data/smsviewer.db`). Useful if you wish to connect to an external PostgreSQL database instead of the embedded SQLite.
 - `APP_HOST` - The host IP the web server binds to (default: `0.0.0.0`).
 - `APP_PORT` - The internal port the web server listens on (default: `8000`).
+- `MAX_UPLOAD_GB` - The largest backup that can be uploaded from the web page, in GB (default: `4`). It doesn't affect Google Drive sync. While a file arrives, it needs as much free space in the container's `/tmp` folder. Importing it then needs memory for all its pictures and other attachments at once, so check that you have enough before you raise the limit. If you use a reverse proxy, it may have a lower limit of its own, such as `client_max_body_size` in Nginx.
 - `OAUTH_REDIRECT_URI` - The callback URI for Google OAuth. Must exactly match your GCP setting (default: `http://localhost:8000/api/auth/callback`).
 - `DEFAULT_COUNTRY_CODE` - The two-letter ISO country code used for normalizing phone numbers (default: `US`). Set it before your first import, and give the web app and the worker the same value. If the value differs or changes later, messages you already have can be stored a second time under a different number.
 - `TZ` - The time zone for sync schedules, such as `Europe/London` or `America/New_York` (default: `UTC`). Set it on the worker. With the default, "Daily at 2 AM" means 2 AM UTC.
@@ -308,6 +309,8 @@ If your AI Client supports **SSE (Server-Sent Events)** natively (such as the of
 - **URL:** `http://192.168.1.100:8000/mcp/sse`
 - **Headers:** `Authorization: Bearer mcp_xxxxxx`
 
+The web API and MCP accept the same tokens. A token is refused once it expires, is revoked, or its user is deleted. MCP messages sent with it are refused at once, and its open connections end within about 5 seconds. A connection accepts messages only with the token that opened it.
+
 ### 4. LM Studio Example (SSE)
 To connect LM Studio to your SMS Web Viewer's MCP server over the local network using an API Token:
 
@@ -338,7 +341,7 @@ Available Tools:
 
 The tests start the real app with a temporary database and a made-up backup. They never use your `data` folder, your `.env` file or any outside service.
 
-You need Python 3.11. Install the packages once from the repository folder, ideally in a virtual environment:
+You need Python 3.11 and Google Chrome, which some tests use to check the page. Install the packages once from the repository folder, ideally in a virtual environment:
 
 ```bash
 pip install -r requirements-test.txt

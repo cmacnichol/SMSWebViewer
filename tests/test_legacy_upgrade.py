@@ -308,7 +308,10 @@ def started():
 
 
 def assert_up_to_date(database):
-    """The database has every column and unique index in the models, which can read every record."""
+    """The database has every column and unique index in the models, which can read every record.
+
+    It can also find the attachments of a message without reading through all of them.
+    """
 
     def check(connection):
         inspector = sa.inspect(connection)
@@ -318,6 +321,7 @@ def assert_up_to_date(database):
         for table in Base.metadata.sorted_tables:
             unique = {index["name"] for index in inspector.get_indexes(table.name) if index["unique"]}
             assert {index.name for index in table.indexes if index.unique} <= unique
+        assert ["mms_id"] in [index["column_names"] for index in inspector.get_indexes("mms_parts")]
 
         newest = ScriptDirectory.from_config(Config(os.environ["ALEMBIC_CONFIG"])).get_current_head()
         assert connection.scalars(sa.text("SELECT version_num FROM alembic_version")).all() == [newest]

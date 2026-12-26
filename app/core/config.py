@@ -1,5 +1,6 @@
 """Application configuration using Pydantic Settings."""
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SecretsSettingsSource, SettingsConfigDict
 
 MIN_SECRET_KEY_LENGTH = 32
@@ -52,6 +53,9 @@ class Settings(BaseSettings):
 
     APP_HOST: str = "0.0.0.0"
     APP_PORT: int = 8000
+
+    # Largest backup that can be uploaded, in GB (1 GB = 1024 MB)
+    MAX_UPLOAD_GB: float = Field(default=4, gt=0, allow_inf_nan=False)
 
     # Authentication
     AUTH_MODE: str = "NONE"  # NONE, BASIC, OIDC
