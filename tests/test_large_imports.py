@@ -206,15 +206,27 @@ TOGETHER = [[b"a"], [b"b"], [b"c"], [b"d"], [b"e", b"f", b"g"], [b"h"]]
 
 @pytest.mark.usefixtures("small_batches")
 def test_pictures_of_the_same_second_stay_together(admin, batches):
-    """The app can't tell messages without text apart if they were sent in the same second, and stores them as one.
-
-    A picture that would be saved later than the first one would be lost, because that message is there already.
-    """
+    """The app can't tell messages without text apart if they were sent in the same second, and stores them as one."""
     assert _upload(admin, _pictures(*SAME_SECOND)).json()["mms"] == 6
     assert [count for count, _ in batches] == [5, 6]
     assert _saved_pictures(admin) == TOGETHER
     assert _upload(admin, _pictures(*SAME_SECOND)).json()["mms"] == 0
     assert _saved_pictures(admin) == TOGETHER
+
+
+@pytest.mark.usefixtures("small_batches")
+@pytest.mark.parametrize("cut_short", [False, True])
+def test_pictures_of_the_same_second_in_a_backup_that_is_not_sorted(admin, cut_short):
+    """The first picture is saved long before the others are read. One of those is the first picture again."""
+    others = [(second, bytes([second])) for second in range(1, 13)]
+    backup = _pictures((0, b"first"), *others, (0, b"second"), (0, b"first"), (13, b"last"), (0, b"third"))
+    if cut_short:
+        assert _upload(admin, _cut_off(backup, 7)).status_code == 500
+        assert _saved_pictures(admin)[0] == [b"first"]
+    expected = [[b"first", b"second", b"third"], *([picture] for _, picture in others), [b"last"]]
+    for new in (9 if cut_short else 14, 0):
+        assert _upload(admin, backup).json()["mms"] == new
+        assert _saved_pictures(admin) == expected
 
 
 def test_progress_is_rarely_saved(admin, monkeypatch, batches):

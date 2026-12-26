@@ -17,7 +17,7 @@ from app.core.config import get_settings
 from app.core.database import async_session_maker
 from app.core.sync_lock import AlreadyImporting, is_syncing, sync_lock
 from app.models.config import AppConfig
-from app.services.dedup import bulk_insert_calls, bulk_insert_mms, bulk_insert_sms
+from app.services.dedup import add_missing_parts, bulk_insert_calls, bulk_insert_mms, bulk_insert_sms
 from app.services.gdrive import (
     NO_FOLDER,
     NOT_CONNECTED,
@@ -311,7 +311,7 @@ def _in_batches(records: Iterator[dict]) -> Iterator[list[dict]]:
     for record in records:
         full = len(batch) >= BATCH_RECORDS or size >= BATCH_BYTES
         # Pictures without text that someone sends in the same second count as one message with all the pictures.
-        # They have to be saved together, because nothing is added to a message that is already stored.
+        # They are saved together, if the backup is sorted by date.
         if full and record["date_ms"] != batch[-1]["date_ms"]:
             yield batch
             batch, size = [], 0
@@ -355,12 +355,19 @@ async def _ingest(xml_file: BinaryIO, records: Iterator[dict], save: Callable, p
 
 async def ingest_sms_mms_file(xml_file: BinaryIO, user_id: str, progress: Progress) -> tuple[int, int]:
     """Ingest an SMS/MMS XML file and return (sms_count, mms_count)."""
+    earlier = set()  # the MMS of the batches that were saved already
 
     async def save(session, batch):
         sms = [r for r in batch if "_parts" not in r]
         mms = [r for r in batch if "_parts" in r]
         parts = [(r["hash"], r.pop("_parts")) for r in mms]
-        return {"sms": await bulk_insert_sms(session, sms), "mms": await bulk_insert_mms(session, mms, user_id, parts)}
+        added = {"sms": await bulk_insert_sms(session, sms), "mms": await bulk_insert_mms(session, mms, user_id, parts)}
+        # A backup that isn't sorted by date can have more pictures of the same message much later. Comparing them
+        # with what is stored also adds those that are missing because an earlier import was cut short.
+        if again := [(mms_hash, of_message) for mms_hash, of_message in parts if mms_hash in earlier]:
+            await add_missing_parts(session, user_id, again)
+        earlier.update(mms_hash for mms_hash, _ in parts)
+        return added
 
     await _ingest(xml_file, _read_messages(xml_file, user_id), save, progress, "SMS/MMS")
     return progress.added["sms"], progress.added["mms"]

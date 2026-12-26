@@ -43,7 +43,8 @@ async def bulk_insert_mms(
 ) -> int:
     """Insert MMS records with deduplication, then insert associated parts.
 
-    The caller must save both in one transaction. The parts of a message that is already there are never added.
+    The caller must save both in one transaction. The parts of a message that is already there are not added,
+    see add_missing_parts.
     """
     if not records:
         return 0
@@ -77,19 +78,32 @@ async def bulk_insert_mms(
                 continue
             mms_id = hash_to_id[mms_hash]
             for part in parts:
-                parts_to_insert.append({
-                    "mms_id": mms_id,
-                    "seq": part.get("seq", 0),
-                    "content_type": part.get("content_type", "application/octet-stream"),
-                    "name": part.get("name"),
-                    "text": part.get("text"),
-                    "data": part.get("data")
-                })
+                parts_to_insert.append({"mms_id": mms_id, **part})
 
         if parts_to_insert:
             await session.execute(insert(MMSPart.__table__), parts_to_insert)
 
     return count
+
+
+async def add_missing_parts(session: AsyncSession, user_id: str, parts_map: list[tuple[str, list[dict]]]) -> None:
+    """Add the parts that messages which are already there don't have yet."""
+    hashes = list({mms_hash for mms_hash, _ in parts_map})
+    ids, stored = {}, set()
+    for i in range(0, len(hashes), 500):
+        of_these = (MMS.user_id == user_id, MMS.hash.in_(hashes[i : i + 500]))
+        ids.update((await session.execute(select(MMS.hash, MMS.id).where(*of_these))).tuples().all())
+        parts = select(MMSPart.mms_id, MMSPart.content_type, MMSPart.text, MMSPart.data).join(MMSPart.mms)
+        stored.update((await session.execute(parts.where(*of_these))).tuples().all())
+
+    missing = [
+        {"mms_id": ids[mms_hash], **part}
+        for mms_hash, parts in parts_map
+        for part in parts
+        if (ids[mms_hash], part["content_type"], part["text"], part["data"]) not in stored
+    ]
+    if missing:
+        await session.execute(insert(MMSPart.__table__), missing)
 
 
 async def bulk_insert_calls(session: AsyncSession, records: list[dict]) -> int:
