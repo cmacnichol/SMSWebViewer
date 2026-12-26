@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import jwt
 from datetime import datetime, timedelta, timezone
 from fastapi import Request, Depends, HTTPException
@@ -11,6 +12,8 @@ from app.core.config import get_settings
 from app.core.database import get_session
 from app.models.user import User
 from app.models.api_token import ApiToken
+
+logger = logging.getLogger(__name__)
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 settings = get_settings()
@@ -33,6 +36,36 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm="HS256")
     return encoded_jwt
 
+async def check_api_token(request: Request, db: AsyncSession) -> tuple[ApiToken, User]:
+    """Return the request's API token and its owner, or refuse the request.
+
+    This is the only place that decides whether a token is accepted. The web API and MCP both ask it.
+    """
+    auth_header = request.headers.get("Authorization") or ""
+    found = None
+    if not auth_header.startswith("Bearer "):
+        refusal = "Missing or invalid Authorization header"
+    else:
+        token_hash = hashlib.sha256(auth_header[7:].encode()).hexdigest()
+        # The join leaves out a token whose owner no longer exists
+        stmt = select(ApiToken, User).join(ApiToken.user).where(ApiToken.token_hash == token_hash)
+        found = (await db.execute(stmt)).one_or_none()
+        refusal = None if found else "Invalid API Token"
+
+    if found and found.ApiToken.expires_at:
+        expires_utc = found.ApiToken.expires_at
+        if expires_utc.tzinfo is None:  # SQLite returns the time without its time zone
+            expires_utc = expires_utc.replace(tzinfo=timezone.utc)
+        if expires_utc <= datetime.now(timezone.utc):
+            refusal = "API Token has expired"
+
+    if refusal:
+        logger.warning(f"API token refused for {request.client.host}: {refusal}")
+        raise HTTPException(status_code=401, detail=refusal)
+
+    # The token is valid. A rule about what a token may be used for belongs here, so that both routes follow it.
+    return found.ApiToken, found.User
+
 async def get_current_user(request: Request, db: AsyncSession = Depends(get_session)) -> User:
     """Dependency to retrieve the currently authenticated user."""
     # If auth is NONE, return the default admin
@@ -44,32 +77,10 @@ async def get_current_user(request: Request, db: AsyncSession = Depends(get_sess
             raise HTTPException(status_code=401, detail="No admin user found")
         return admin
 
-    # Check Authorization header first for API tokens
-    auth_header = request.headers.get("Authorization")
-    if auth_header and auth_header.startswith("Bearer "):
-        raw_token = auth_header[7:]
-        token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
-        
-        stmt = select(ApiToken).where(ApiToken.token_hash == token_hash)
-        api_token = (await db.execute(stmt)).scalar_one_or_none()
-        
-        if api_token:
-            # Check expiry if set — normalize to UTC for comparison
-            if api_token.expires_at:
-                expires_utc = api_token.expires_at
-                if expires_utc.tzinfo is None:
-                    expires_utc = expires_utc.replace(tzinfo=timezone.utc)
-                if expires_utc < datetime.now(timezone.utc):
-                    raise HTTPException(status_code=401, detail="API Token has expired")
-
-            # Token is valid, lookup user
-            res = await db.execute(select(User).where(User.id == api_token.user_id))
-            user = res.scalar()
-            if user:
-                return user
-                
-        # If API token lookup failed, raise 401 instead of falling back to cookies
-        raise HTTPException(status_code=401, detail="Invalid API Token")
+    # An API token comes first. If it is refused, don't fall back to cookies.
+    if (request.headers.get("Authorization") or "").startswith("Bearer "):
+        _, user = await check_api_token(request, db)
+        return user
 
     # Fallback: Extract the JWT from the cookie
     token = request.cookies.get("access_token")

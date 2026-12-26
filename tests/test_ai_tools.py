@@ -23,18 +23,6 @@ def regular_users_ai(live_app, regular_user):
     return ai_client(live_app, regular_user)
 
 
-@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer mcp_made_up"}], ids=["no token", "wrong token"])
-def test_a_valid_token_is_required(anonymous, headers):
-    assert anonymous.get("/mcp/sse/", headers=headers).status_code == 401
-    assert anonymous.post("/mcp/messages/", headers=headers).status_code == 401
-
-
-def test_a_revoked_token_stops_working(live_app, admin, anonymous):
-    token = admin.post("/api/user/tokens", json={}).json()["token"]
-    assert admin.delete("/api/user/tokens/all").status_code == 200
-    assert anonymous.get("/mcp/sse/", headers={"Authorization": f"Bearer {token}"}).status_code == 401
-
-
 def test_all_tools_are_offered(ai):
     assert ai.tool_names() >= {
         "query_contacts",

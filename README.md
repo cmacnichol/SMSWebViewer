@@ -294,6 +294,8 @@ If your AI Client supports **SSE (Server-Sent Events)** natively (such as the of
 - **URL:** `http://192.168.1.100:8000/mcp/sse`
 - **Headers:** `Authorization: Bearer mcp_xxxxxx`
 
+The web API and MCP accept the same tokens. A token is refused once it expires, is revoked, or its user is deleted. MCP messages sent with it are refused at once, and its open connections end within about 5 seconds. A connection accepts messages only with the token that opened it.
+
 ### 4. LM Studio Example (SSE)
 To connect LM Studio to your SMS Web Viewer's MCP server over the local network using an API Token:
 
