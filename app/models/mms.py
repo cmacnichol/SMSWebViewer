@@ -53,7 +53,7 @@ class MMSPart(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     mms_id: Mapped[int] = mapped_column(
-        ForeignKey("mms.id", ondelete="CASCADE")
+        ForeignKey("mms.id", ondelete="CASCADE"), index=True
     )
     seq: Mapped[int] = mapped_column(SmallInteger, default=0)
     content_type: Mapped[str] = mapped_column(Text)
