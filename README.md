@@ -40,6 +40,7 @@ services:
       GCP_CLIENT_SECRET: ${GCP_CLIENT_SECRET:-}
       OAUTH_REDIRECT_URI: http://localhost:8000/api/auth/callback
       DEFAULT_COUNTRY_CODE: ${DEFAULT_COUNTRY_CODE:-US}
+      ALLOW_PRIVATE_NOTIFICATION_ADDRESSES: ${ALLOW_PRIVATE_NOTIFICATION_ADDRESSES:-false}
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import httpx; httpx.get('http://localhost:8000/health').raise_for_status()\""]
       interval: 30s
@@ -140,6 +141,7 @@ You can configure the application by passing environment variables either via an
 - `OAUTH_REDIRECT_URI` - The callback URI for Google OAuth. Must exactly match your GCP setting (default: `http://localhost:8000/api/auth/callback`).
 - `DEFAULT_COUNTRY_CODE` - The two-letter ISO country code used for normalizing phone numbers (default: `US`). Set it before your first import, and give the web app and the worker the same value. If the value differs or changes later, messages you already have can be stored a second time under a different number.
 - `TZ` - The time zone for sync schedules, such as `Europe/London` or `America/New_York` (default: `UTC`). Set it on the worker. With the default, "Daily at 2 AM" means 2 AM UTC.
+- `ALLOW_PRIVATE_NOTIFICATION_ADDRESSES` - Set to `true` to let notifications go to services on your own network (default: `false`). Set it on both the web app and the worker. See [Notifications](#notifications).
 - `AUTH_MODE` - Set to `BASIC` to enable password-based user authentication, or `NONE` to disable auth (default: `NONE`).
 - `SECRET_KEY` - The private key that signs logins. Required unless `AUTH_MODE` is `NONE`. See [Signing Key](#signing-key).
 
@@ -202,7 +204,7 @@ A `docker-stack.yml` is provided in the repository.
    ```
 
 3. **Deploy the Stack**:
-   `docker stack deploy` doesn't read an `.env` file, so set your country and time zone in the shell first. The web app and the worker both get the same country.
+   `docker stack deploy` doesn't read an `.env` file, so set your country and time zone in the shell first. The web app and the worker both get the same country. To use a notification service on your own network, also export `ALLOW_PRIVATE_NOTIFICATION_ADDRESSES=true`.
    ```bash
    export DEFAULT_COUNTRY_CODE=US
    export TZ=UTC
@@ -231,12 +233,24 @@ When running SMS Web Viewer in a production environment (like Docker Swarm), the
 
 ## Notifications
 
-You can configure the application to send notifications whenever a background sync succeeds or fails. SMS Web Viewer utilizes the [Apprise](https://github.com/caronc/apprise) library, which supports almost 100 different notification services including Discord, Telegram, Pushover, Slack, and more.
+You can configure the application to send notifications when a sync adds something new, and when a sync fails or your Google login expires. Each user has their own settings. SMS Web Viewer utilizes the [Apprise](https://github.com/caronc/apprise) library, which supports almost 100 different notification services including Discord, Telegram, Pushover, Slack, and more.
 
 1. Open the **Settings** modal in the UI.
-2. Enter your Apprise URL(s) in the **Notifications** section (e.g., `discord://webhook_id/webhook_token`). Multiple URLs can be separated by commas.
+2. Enter your Apprise URL(s) in the **Notifications** section (e.g., `discord://webhook_id/webhook_token`). Separate multiple URLs with commas, spaces or new lines.
 3. Toggle whether you want alerts on Sync Success, Sync Failure, or both.
-4. Click **Test Notification** to verify your configuration.
+4. Click **Test Notification** to verify your configuration. If an address doesn't work, you are told which one and why.
+
+### Services on your own network
+
+Notifications to private and local network addresses, such as an ntfy or Gotify server at `192.168.1.20`, are refused unless you allow them. Otherwise, any user could make the app send requests to other devices on your network.
+
+If you trust everyone who can use your install, set `ALLOW_PRIVATE_NOTIFICATION_ADDRESSES=true` for **both** the web app and the worker, and recreate the containers. With the provided Compose file, one line in your `.env` file does this. If you made your own `docker-compose.yml` from an older version, first add this to the environment of both services:
+```yaml
+      ALLOW_PRIVATE_NOTIFICATION_ADDRESSES: ${ALLOW_PRIVATE_NOTIFICATION_ADDRESSES:-false}
+```
+This also covers the container's own addresses, Tailscale and other private VPN addresses, and services that only a proxy on your network can reach. A device with a public IPv6 address counts as part of the internet, even if it is in your home.
+
+Two kinds of address never work, even with this setting: services that only show a message on the computer the app runs on, such as `syslog://` and `dbus://`, and addresses that use a file on it, such as `?template=/path` or `?keyfile=/path`.
 
 ## Testing the MCP Server
 

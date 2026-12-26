@@ -13,6 +13,7 @@ from app.core.security import get_current_user
 from app.models.user import User
 from app.models.config import AppConfig
 from app.services.gdrive import get_credentials
+from app.services.notifier import send_notification
 
 router = APIRouter(prefix="/api/gdrive", tags=["gdrive"])
 
@@ -121,13 +122,11 @@ async def test_notification(
     current_user: User = Depends(get_current_user)
 ):
     """Test notification URLs."""
-    from app.services.notifier import send_notification
-    success = await send_notification(
+    problems = await send_notification(
         title="SMS Web Viewer: Test",
         body="This is a test notification from your SMS Web Viewer instance.",
         notification_urls=payload.urls
     )
-    if success:
-        return {"status": "ok", "message": "Notification sent successfully"}
-    else:
-        raise HTTPException(status_code=400, detail="Failed to send notification. Check URLs.")
+    if problems:
+        raise HTTPException(status_code=400, detail="\n".join(problems))
+    return {"status": "ok", "message": "Notification sent successfully"}

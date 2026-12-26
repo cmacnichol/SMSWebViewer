@@ -989,6 +989,11 @@ document.getElementById('btn-test-notification')?.addEventListener('click', asyn
         return;
     }
     
+    const showProblem = (text) => {
+        resultDiv.innerHTML = '<div class="text-danger" style="white-space: pre-line"></div>';
+        resultDiv.firstChild.textContent = text; // one line for each address that failed
+    };
+
     resultDiv.innerHTML = '<span class="text-muted">Sending test notification...</span>';
     try {
         const res = await fetch(`${API_BASE}/gdrive/test-notification`, {
@@ -1000,10 +1005,10 @@ document.getElementById('btn-test-notification')?.addEventListener('click', asyn
             resultDiv.innerHTML = '<span class="text-success"><i class="fas fa-check"></i> Notification sent!</span>';
         } else {
             const data = await res.json();
-            resultDiv.innerHTML = `<span class="text-danger"><i class="fas fa-times"></i> ${data.detail || 'Failed to send'}</span>`;
+            showProblem(data.detail || 'Failed to send');
         }
     } catch (e) {
-        resultDiv.innerHTML = `<span class="text-danger"><i class="fas fa-times"></i> ${e.message}</span>`;
+        showProblem(e.message);
     }
 });
 
