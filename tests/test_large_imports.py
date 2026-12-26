@@ -12,10 +12,10 @@ import xml.etree.ElementTree as ET
 
 import httpx
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, select, update
 
 from app.core.database import async_session_maker, engine
-from app.models import AppConfig
+from app.models import AppConfig, MMSPart
 from app.services import pipeline
 from tests.support import ADA, checked, get_json
 from tests.test_drive_connection import SERVER_ERROR, _sync, alerts, user  # noqa: F401
@@ -227,6 +227,18 @@ def test_pictures_of_the_same_second_in_a_backup_that_is_not_sorted(admin, cut_s
     for new in (9 if cut_short else 14, 0):
         assert _upload(admin, backup).json()["mms"] == new
         assert _saved_pictures(admin) == expected
+
+
+def test_the_pictures_of_a_message_keep_their_order(admin, live_app):
+    """PostgreSQL gives out rows as they are placed in its files. A row that is changed moves to another place."""
+    assert _upload(admin, _pictures(*SAME_SECOND)).json()["mms"] == 6
+
+    async def move_first_picture():
+        async with engine.begin() as connection:
+            await connection.execute(update(MMSPart).where(MMSPart.data == b"e").values(name="moved.png"))
+
+    live_app.run(move_first_picture())
+    assert _saved_pictures(admin) == TOGETHER
 
 
 def test_progress_is_rarely_saved(admin, monkeypatch, batches):
