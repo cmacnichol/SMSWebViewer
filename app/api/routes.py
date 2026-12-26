@@ -1,6 +1,5 @@
 """FastAPI REST API routes for the SMS Web Viewer."""
 
-import asyncio
 import csv
 import io
 import json
@@ -26,7 +25,7 @@ from app.models.user import User
 from app.models.call import Call
 from app.models.mms import MMS, MMSPart
 from app.models.sms import SMS
-from app.services.pipeline import get_sync_status, run_ingestion_pipeline
+from app.services.pipeline import get_sync_status, start_sync
 
 logger = logging.getLogger(__name__)
 
@@ -504,7 +503,7 @@ async def export_media(
 @router.post("/sync")
 async def trigger_sync(current_user: User = Depends(get_current_user)):
     """Manually trigger the ingestion pipeline (runs in background)."""
-    asyncio.create_task(run_ingestion_pipeline(current_user.id))
+    start_sync(current_user.id)
     return {"message": "Sync started", "status": "running"}
 
 

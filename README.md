@@ -97,7 +97,7 @@ The standalone Docker Compose setup uses a bind mount to persist your local SQLi
 - Host path: `./data`
 - Container path: `/data`
 
-Inside this folder, the application will create `smsviewer.db` (your messages and calls). If using Docker Swarm and PostgreSQL, state is fully externalized and this folder is not required.
+Inside this folder, the application will create `smsviewer.db` (your messages and calls). The empty files beside it whose names contain `lock` let the web app and the worker take turns and tell whether a sync is running. Don't delete them while the app is running. If using Docker Swarm and PostgreSQL, state is fully externalized and this folder is not required.
 
 ## Google Cloud Platform (GCP) Setup
 
@@ -234,6 +234,8 @@ When running SMS Web Viewer in a production environment (like Docker Swarm), the
 
 Scheduled syncs are paused while Google Drive isn't connected, because your Google login expired or because you disconnected it. Once you reconnect, they go on with the same schedule and folder.
 
+If the app or the worker is restarted or updated during a sync, the page says that the sync was interrupted. Click **Sync Now** or wait for the next scheduled sync. Nothing is missed or stored twice.
+
 ## Notifications
 
 You can configure the application to send notifications when a sync adds something new, and when a sync fails or your Google login expires. Each user has their own settings. SMS Web Viewer utilizes the [Apprise](https://github.com/caronc/apprise) library, which supports almost 100 different notification services including Discord, Telegram, Pushover, Slack, and more.
@@ -243,7 +245,7 @@ You can configure the application to send notifications when a sync adds somethi
 3. Toggle whether you want alerts on Sync Success, Sync Failure, or both.
 4. Click **Test Notification** to verify your configuration. If an address doesn't work, you are told which one and why.
 
-With **Notify on Sync Failure** on, you get one alert when your Google login expires, and one when syncs start to fail for another reason. There are no more alerts until a sync has succeeded or fails for a different reason. Disconnecting Google Drive yourself sends no alert.
+With **Notify on Sync Failure** on, you get one alert when your Google login expires, and one when syncs start to fail for another reason. There are no more alerts until a sync has succeeded or fails for a different reason. Disconnecting Google Drive yourself sends no alert, and neither does a sync that was interrupted by a restart.
 
 ### Services on your own network
 

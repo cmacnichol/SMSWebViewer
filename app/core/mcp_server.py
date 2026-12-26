@@ -457,20 +457,16 @@ async def get_communication_frequency(normalized_number: str) -> dict:
         "monthly_message_count": sorted_freq
     }
 
-_background_tasks = set()
 
 @mcp.tool()
 async def trigger_background_sync() -> str:
     """Triggers an immediate background sync with Google Drive to pull the latest backups."""
-    from app.services.pipeline import run_ingestion_pipeline
-    import asyncio
-    
+    from app.services.pipeline import start_sync
+
     uid = mcp_user_id.get()
     if not uid:
         return "Error: Cannot trigger background sync with a global token. A user token is required."
         
-    task = asyncio.create_task(run_ingestion_pipeline(uid))
-    _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
-    
+    start_sync(uid)
+
     return "Background sync pipeline has been triggered. Please wait a few minutes for it to complete, and then query the database or use get_database_stats to check the sync_status."
