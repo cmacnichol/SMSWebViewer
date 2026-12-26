@@ -4,12 +4,12 @@ import csv
 import io
 import json
 import logging
-import mimetypes
 import zipfile
 import shutil
 import tempfile
 import os
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, BackgroundTasks
 from fastapi.responses import FileResponse
@@ -25,6 +25,7 @@ from app.models.user import User
 from app.models.call import Call
 from app.models.mms import MMS, MMSPart
 from app.models.sms import SMS
+from app.services import attachments
 from app.services.pipeline import get_sync_status, start_sync
 
 logger = logging.getLogger(__name__)
@@ -63,7 +64,8 @@ class ContactResponse(BaseModel):
 
 class MediaPart(BaseModel):
     id: int
-    content_type: str
+    content_type: str  # as written in the backup
+    display_type: Optional[str] = None  # the type it is sent with, or None if it is only downloaded
 
 class MessageResponse(BaseModel):
     id: int
@@ -154,6 +156,15 @@ async def list_contacts(
     ]
 
 
+def _media_parts(message: MMS) -> list[MediaPart]:
+    return [
+        MediaPart(
+            id=part.id, content_type=part.content_type, display_type=attachments.display_type(part.content_type)
+        )
+        for part in message.parts if part.data
+    ]
+
+
 @router.get(
     "/conversations/{normalized_address}", response_model=list[MessageResponse]
 )
@@ -199,7 +210,7 @@ async def get_conversation(
                 readable_date=m.readable_date, date_ms=m.date_ms,
                 contact_name=m.contact_name, normalized_address=m.normalized_address,
                 has_media=bool(m.parts),
-                media_parts=[{"id": p.id, "content_type": p.content_type} for p in m.parts if p.data]
+                media_parts=_media_parts(m),
             )
         )
 
@@ -252,7 +263,7 @@ async def global_search(
                 readable_date=m.readable_date, date_ms=m.date_ms,
                 contact_name=m.contact_name, normalized_address=m.normalized_address,
                 has_media=bool(m.parts),
-                media_parts=[{"id": p.id, "content_type": p.content_type} for p in m.parts if p.data]
+                media_parts=_media_parts(m),
             )
         )
 
@@ -309,14 +320,24 @@ async def get_mms_media(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Serve MMS media attachment from the database."""
+    """Serve MMS media attachment from the database, to show if it is a common photo, video or audio type."""
     stmt = select(MMSPart).join(MMS).where(
         MMSPart.id == part_id, MMSPart.mms_id == mms_id, MMS.user_id == current_user.id
     )
     part = (await session.execute(stmt)).scalar_one_or_none()
     if not part or not part.data:
         raise HTTPException(status_code=404, detail="Media not found")
-    return Response(content=part.data, media_type=part.content_type)
+
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        # In case a browser still treats it as a page. Its own photo and video viewer needs the last two.
+        "Content-Security-Policy": "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'",
+    }
+    display_type = attachments.display_type(part.content_type)
+    if not display_type:
+        name = attachments.download_name(part.name, part.content_type, part.id)
+        headers["Content-Disposition"] = f"attachment; filename*=utf-8''{quote(name, safe='')}"
+    return Response(content=part.data, media_type=display_type or "application/octet-stream", headers=headers)
 
 
 def _csv_cell(text: Optional[str]) -> Optional[str]:
@@ -471,10 +492,9 @@ async def export_media(
     try:
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
             async for part, readable_date, date_ms in results:
-                ext = mimetypes.guess_extension(part.content_type) or ".bin"
-                if ext == ".jpe": ext = ".jpg"
-                date_str = (readable_date or f"ts_{date_ms}").replace(":", "-").replace(" ", "_").replace("/", "-")
-                filename = f"{date_str}_{part.id}{ext}"
+                date_str = (readable_date or f"ts_{date_ms}").replace(":", "-").replace("/", "-")
+                date_str = attachments.clean_name(date_str).replace(" ", "_")
+                filename = f"{date_str}_{part.id}{attachments.extension(part.content_type)}"
                 zf.writestr(filename, part.data)
                 count += 1
     except Exception as e:

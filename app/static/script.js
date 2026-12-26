@@ -387,19 +387,20 @@ function messageRows(chunk, startsWithDate) {
                 btn.style.display = 'none';
                 msg.media_parts.forEach(part => {
                     const url = `${API_BASE}/mms/${msg.id}/media/${part.id}`;
+                    const type = part.display_type || '';
                     let el;
-                    if (part.content_type.startsWith('image/')) {
+                    if (type.startsWith('image/')) {
                         el = document.createElement('img');
                         el.src = url;
                         el.className = 'img-fluid rounded mt-1 mb-1 d-block';
                         el.addEventListener('click', () => openLightbox(url, 'image'));
-                    } else if (part.content_type.startsWith('video/')) {
+                    } else if (type.startsWith('video/')) {
                         el = document.createElement('video');
                         el.src = url;
                         el.controls = true;
                         el.className = 'img-fluid rounded mt-1 mb-1 d-block';
                         el.style.maxWidth = '250px';
-                    } else if (part.content_type.startsWith('audio/')) {
+                    } else if (type.startsWith('audio/')) {
                         el = document.createElement('audio');
                         el.src = url;
                         el.controls = true;
@@ -407,8 +408,8 @@ function messageRows(chunk, startsWithDate) {
                     } else {
                         el = document.createElement('a');
                         el.href = url;
-                        el.target = '_blank';
-                        el.textContent = `Download attachment (${part.content_type})`;
+                        el.download = '';
+                        el.textContent = part.content_type ? `Download attachment (${part.content_type})` : 'Download attachment';
                         el.className = 'd-block mt-1 mb-1';
                     }
                     mediaContainer.appendChild(el);
