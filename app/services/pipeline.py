@@ -18,7 +18,7 @@ from app.core.config import get_settings
 from app.core.database import async_session_maker
 from app.core.sync_lock import AlreadyImporting, is_syncing, sync_lock
 from app.models.config import AppConfig
-from app.services.dedup import add_missing_details, bulk_insert_calls, bulk_insert_mms, bulk_insert_sms
+from app.services.dedup import add_missing_details, bulk_insert_calls, bulk_insert_mms, bulk_insert_sms, forget_senders
 from app.services.drive_backups import find_new_backups, remember
 from app.services.gdrive import (
     NO_FOLDER,
@@ -399,14 +399,19 @@ def _read_messages(xml_file: BinaryIO, user_id: str) -> Iterator[dict]:
         yield {**r, "normalized_address": norm, "hash": h, "user_id": user_id}
 
 
-def _leave_out_doubtful_senders(messages: list[dict]) -> None:
-    """Messages with the same hash are stored as one. If they aren't all from the same person, that one has no sender."""
+def _leave_out_doubtful_senders(messages: list[dict], earlier: dict[str, str | None]) -> set[str]:
+    """Messages with the same hash are stored as one. If they aren't all from the same person, that one has no sender.
+
+    The senders of the messages in earlier batches are given by hash. Returns the hashes of the doubtful ones.
+    """
     senders = defaultdict(set)
     for message in messages:
-        senders[message["hash"]].add(message["sender"])
+        senders[message["hash"]] |= {message["sender"], earlier.get(message["hash"], message["sender"])}
+    doubtful = {mms_hash for mms_hash, of_message in senders.items() if len(of_message) > 1}
     for message in messages:
-        if len(senders[message["hash"]]) > 1:
+        if message["hash"] in doubtful:
             message["sender"] = None
+    return doubtful
 
 
 def _left_out_before(parts: list[dict]) -> list[dict]:
@@ -449,13 +454,14 @@ async def _ingest(xml_file: BinaryIO, records: Iterator[dict], save: Callable, p
 
 async def ingest_sms_mms_file(xml_file: BinaryIO, user_id: str, progress: Progress) -> tuple[int, int]:
     """Ingest an SMS/MMS XML file and return (sms_count, mms_count)."""
-    earlier = set()  # the MMS of the batches that were saved already
+    earlier = {}  # the sender of each MMS in the batches that were saved already, by hash
+    filled_in = set()  # the ids of those that were stored without their sender before
 
     async def save(session, batch):
         sms = [r for r in batch if "_parts" not in r]
         mms = [r for r in batch if "_parts" in r]
         parts = [(r["hash"], r.pop("_parts")) for r in mms]
-        _leave_out_doubtful_senders(mms)
+        doubtful = _leave_out_doubtful_senders(mms, earlier)
         added = {"sms": await bulk_insert_sms(session, sms), "mms": await bulk_insert_mms(session, mms, user_id, parts)}
         messages = [
             (_possible_hashes(message, of_message), message["sender"], of_message)
@@ -464,13 +470,19 @@ async def ingest_sms_mms_file(xml_file: BinaryIO, user_id: str, progress: Progre
         # Importing a backup again completes messages that were stored by an earlier version
         details = [(hashes, sender, _left_out_before(of_message)) for hashes, sender, of_message in messages]
         if details := [(hashes, sender, some) for hashes, sender, some in details if sender or some]:
-            filled_in = await add_missing_details(session, user_id, details)
-            added["missing_senders"], added["missing_attachments"] = filled_in
+            named, added["missing_attachments"] = await add_missing_details(session, user_id, details)
+            added["missing_senders"] = len(named)
+            filled_in.update(named)
         # A backup that isn't sorted by date can have more pictures of the same message much later. Comparing them
         # with what is stored also adds those that are missing because an earlier import was cut short.
         if again := [message for message in messages if message[0][-1] in earlier]:
             await add_missing_details(session, user_id, again)
-        earlier.update(mms_hash for mms_hash, _ in parts)
+        if doubtful:
+            unknown = [hashes for hashes, *_ in messages if hashes[-1] in doubtful]
+            forgotten = await forget_senders(session, user_id, unknown)
+            added["missing_senders"] = added.get("missing_senders", 0) - len(filled_in & forgotten)
+            filled_in.difference_update(forgotten)
+        earlier.update((message["hash"], message["sender"]) for message in mms)
         return added
 
     await _ingest(xml_file, _read_messages(xml_file, user_id), save, progress, "SMS/MMS")
