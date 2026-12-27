@@ -108,6 +108,8 @@ class SyncStatusResponse(BaseModel):
 # Endpoints
 # ---------------------------------------------------------------------------
 
+# An address is a `:path`, because the name of a sender can have a slash in it. It can also be empty.
+
 
 @router.get("/contacts", response_model=list[ContactResponse])
 async def list_contacts(
@@ -174,7 +176,7 @@ def _media_parts(message: MMS) -> list[MediaPart]:
 
 
 @router.get(
-    "/conversations/{normalized_address}", response_model=list[MessageResponse]
+    "/conversations/{normalized_address:path}", response_model=list[MessageResponse]
 )
 async def get_conversation(
     normalized_address: str,
@@ -279,7 +281,7 @@ async def global_search(
     return messages[:limit]
 
 
-@router.get("/calls/{normalized_address}", response_model=list[CallResponse])
+@router.get("/calls/{normalized_address:path}", response_model=list[CallResponse])
 async def get_calls(
     normalized_address: str,
     session: AsyncSession = Depends(get_session),
@@ -356,7 +358,17 @@ def _csv_cell(text: Optional[str]) -> Optional[str]:
     return f"'{text}" if text and text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
 
 
-@router.get("/export/csv/{normalized_address}")
+def _export_name(kind: str, address: str, extension: str) -> str:
+    return f"{kind}_{attachments.clean_name(address)[:100] or 'no_number'}{extension}"
+
+
+def _save_as(name: str) -> dict[str, str]:
+    """Headers that name a download. Only `filename*` can hold any character, but curl, for example, ignores it."""
+    plain = name.encode("ascii", "replace").decode().replace("?", "_")
+    return {"Content-Disposition": f"attachment; filename=\"{plain}\"; filename*=utf-8''{quote(name, safe='')}"}
+
+
+@router.get("/export/csv/{normalized_address:path}")
 async def export_csv(
     normalized_address: str,
     session: AsyncSession = Depends(get_session),
@@ -414,11 +426,11 @@ async def export_csv(
     return Response(
         # Excel needs the byte order mark that utf-8-sig adds, or it garbles emoji and accents
         content=output.getvalue().encode("utf-8-sig"), media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="conversation_{normalized_address}.csv"'},
+        headers=_save_as(_export_name("conversation", normalized_address, ".csv")),
     )
 
 
-@router.get("/export/json/{normalized_address}")
+@router.get("/export/json/{normalized_address:path}")
 async def export_json(
     normalized_address: str,
     session: AsyncSession = Depends(get_session),
@@ -469,11 +481,11 @@ async def export_json(
 
     return Response(
         content=json.dumps(data, indent=2), media_type="application/json",
-        headers={"Content-Disposition": f'attachment; filename="conversation_{normalized_address}.json"'},
+        headers=_save_as(_export_name("conversation", normalized_address, ".json")),
     )
 
 
-@router.get("/export/media/{normalized_address}")
+@router.get("/export/media/{normalized_address:path}")
 async def export_media(
     normalized_address: str,
     background_tasks: BackgroundTasks,
@@ -524,7 +536,7 @@ async def export_media(
     return FileResponse(
         path=tmp_name,
         media_type="application/zip",
-        filename=f'media_{normalized_address}.zip'
+        filename=_export_name("media", normalized_address, ".zip")
     )
 
 

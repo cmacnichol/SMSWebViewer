@@ -309,6 +309,8 @@ When running SMS Web Viewer in a production environment (like Docker Swarm), the
 5. Choose your Background Sync Schedule (e.g., Every hour, Daily at 2AM).
 6. Click **Save Settings** and then click **Sync Now** to run your first ingestion!
 
+Senders that have a name or an email address instead of a number, such as `GOOGLE`, each have their own conversation under exactly that name, so `GOOGLE` and `Google` are two. Messages without a number or a name are together in one conversation called "No number".
+
 Scheduled syncs are paused while Google Drive isn't connected, because your Google login expired or because you disconnected it. Once you reconnect, they go on with the same schedule and folder.
 
 Each user has one import at a time, which is either a sync or an upload. While it runs, the page shows how far it is, **Sync Now** and **Upload XML** tell you to wait, and a scheduled sync skips its turn. Others can go on using the app, and import their own backups.
@@ -434,7 +436,7 @@ To connect LM Studio to your SMS Web Viewer's MCP server over the local network 
 ---
 
 Available Tools:
-- `query_contacts`: Look up contacts by name or phone number.
+- `query_contacts`: Look up contacts by name, phone number or email address.
 - `search_messages`: Perform a full-text search across all messages.
 - `get_conversation_context`: Retrieve recent messages with a specific number.
 - `get_conversation_text`: Retrieve raw chat logs specifically formatted for LLM summarization.

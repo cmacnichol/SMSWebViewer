@@ -37,7 +37,10 @@ def apply_tenant_filter(stmt, model):
 
 @mcp.tool()
 async def query_contacts(search: str) -> list[dict]:
-    """Look up contacts by name or normalized phone number. Search string must be 1-200 characters."""
+    """Look up contacts by name or normalized phone number. Search string must be 1-200 characters.
+    Some senders have a name or an email address instead of a number. In every other tool, use a contact's
+    normalized_address as the normalized_number, exactly as it is here.
+    """
     if not search or len(search) > 200:
         return [{"error": "Search string must be between 1 and 200 characters."}]
     async with async_session_maker() as session:
