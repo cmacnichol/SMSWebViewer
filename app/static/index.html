@@ -179,6 +179,56 @@
       #contact-list .list-group-item.active .contact-number {
         color: rgba(255, 255, 255, 0.85);
       }
+      /* The names of a large group end after three lines. All of them are above the open conversation. */
+      .group-names {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 3;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+      }
+      .group-mark {
+        white-space: nowrap;
+      }
+      .beside-group {
+        flex: none; /* The names would leave no room for the date */
+        max-width: 40%;
+        margin-left: 0.75rem;
+      }
+      #group-info {
+        background-color: var(--bg-secondary);
+        border: 1px solid var(--border-color);
+        border-radius: 8px;
+        font-size: 0.85rem;
+      }
+      #group-info summary {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.4rem 0.75rem;
+      }
+      #group-info .group-names {
+        flex: 1;
+        -webkit-line-clamp: 2;
+      }
+      #group-info .group-mark {
+        font-weight: 600;
+      }
+      #group-info[open] summary .fa-chevron-down {
+        transform: rotate(180deg);
+      }
+      #group-info ul {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+        gap: 0.4rem 1rem;
+        max-height: 40vh;
+        overflow-y: auto;
+        list-style: none;
+        margin: 0;
+        padding: 0.25rem 0.75rem 0.6rem;
+        overflow-wrap: anywhere;
+      }
+
       .contact-count {
         font-size: 0.7rem;
         background: var(--accent);
@@ -775,6 +825,15 @@
               </div>
             </div>
           </div>
+
+          <!-- The members, if the open conversation is with a group -->
+          <details id="group-info" class="mb-2" hidden>
+            <summary>
+              <span class="group-title group-names"></span>
+              <i class="fas fa-chevron-down" aria-hidden="true"></i>
+            </summary>
+            <ul aria-label="Group members"></ul>
+          </details>
 
           <!-- Content Tabs -->
           <ul class="nav nav-tabs mb-2" id="content-tabs">

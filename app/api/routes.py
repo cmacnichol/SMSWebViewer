@@ -28,7 +28,9 @@ from app.models.call import Call
 from app.models.mms import MMS, MMSPart
 from app.models.sms import SMS
 from app.services import attachments
+from app.services.groups import Member, find_groups, group_name, in_group, members_of
 from app.services.message_status import message_status
+from app.services.normalization import GROUP_SEPARATOR, is_group
 from app.services.pipeline import (
     describe_failed_upload,
     get_sync_status,
@@ -70,6 +72,8 @@ class ContactResponse(BaseModel):
     display_name: Optional[str] = None
     message_count: int
     last_message_date: Optional[int] = None
+    is_group: bool = False
+    members: list[Member] = []  # only of a group
 
 
 class MediaPart(BaseModel):
@@ -89,6 +93,11 @@ class MessageResponse(BaseModel):
     normalized_address: Optional[str] = None
     has_media: bool = False
     media_parts: list[MediaPart] = []
+
+
+class SearchResult(MessageResponse):
+    is_group: bool = False
+    members: list[Member] = []  # only of a group
 
 
 class CallResponse(BaseModel):
@@ -114,6 +123,16 @@ class SyncStatusResponse(BaseModel):
 # An address is a `:path`, because the name of a sender can have a slash in it. It can also be empty.
 
 
+def _owned_by(user: User):
+    """Limits a query on a model to this user's messages or calls."""
+    return lambda stmt, model: stmt.where(model.user_id == user.id)
+
+
+async def _members(session: AsyncSession, user: User, normalized_address: str) -> list[Member]:
+    """The members if this is a group, and otherwise nothing."""
+    return (await members_of(session, _owned_by(user), [normalized_address])).get(normalized_address, [])
+
+
 @router.get("/contacts", response_model=list[ContactResponse])
 async def list_contacts(
     search: Optional[str] = Query(None),
@@ -121,7 +140,10 @@ async def list_contacts(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user_or_token),
 ):
-    """List all contacts with message counts, sorted by most recent activity."""
+    """List all contacts and groups with message counts, sorted by most recent activity.
+
+    A search also finds the groups that someone is in. A group counts as named if the name of any member is known.
+    """
     sms_sub = select(SMS.normalized_address, SMS.contact_name, SMS.date_ms).where(SMS.user_id == current_user.id)
     mms_sub = select(MMS.normalized_address, MMS.contact_name, MMS.date_ms).where(MMS.user_id == current_user.id)
     combined = union_all(sms_sub, mms_sub).subquery()
@@ -133,6 +155,7 @@ async def list_contacts(
             func.count().label("message_count"),
             func.max(combined.c.date_ms).label("last_message_date"),
         )
+        .where(~in_group(combined.c.normalized_address))
         .group_by(combined.c.normalized_address)
         .order_by(desc("last_message_date"))
     )
@@ -158,7 +181,7 @@ async def list_contacts(
         )
 
     result = await session.execute(stmt)
-    return [
+    contacts = [
         ContactResponse(
             normalized_address=r.normalized_address,
             display_name=r.display_name,
@@ -167,6 +190,11 @@ async def list_contacts(
         )
         for r in result.all()
     ]
+    for group in await find_groups(session, _owned_by(current_user), search):
+        named = any(member["name"] for member in group["members"])
+        if filter in (None, "all", "named" if named else "unknown"):
+            contacts.append(ContactResponse(**group, display_name=group_name(group["members"]), is_group=True))
+    return sorted(contacts, key=lambda contact: contact.last_message_date, reverse=True)
 
 
 def _media_parts(message: MMS) -> list[MediaPart]:
@@ -227,11 +255,15 @@ async def get_conversation(
             )
         )
 
+    if members := await _members(session, current_user, normalized_address):
+        name = group_name(members)
+        for message in messages:
+            message.contact_name = name
     messages.sort(key=lambda m: m.date_ms)
     return messages
 
 
-@router.get("/search/global", response_model=list[MessageResponse])
+@router.get("/search/global", response_model=list[SearchResult])
 async def global_search(
     q: str = Query(..., min_length=1, max_length=500),
     limit: int = Query(50, ge=1, le=500),
@@ -259,10 +291,10 @@ async def global_search(
     sms_results = (await session.execute(sms_stmt)).scalars().all()
     mms_results = (await session.execute(mms_stmt)).scalars().all()
 
-    messages: list[MessageResponse] = []
+    messages: list[SearchResult] = []
     for s in sms_results:
         messages.append(
-            MessageResponse(
+            SearchResult(
                 id=s.id, source="sms", type=s.type, status=message_status(s.type), body=s.body,
                 readable_date=s.readable_date, date_ms=s.date_ms,
                 contact_name=s.contact_name, normalized_address=s.normalized_address,
@@ -271,7 +303,7 @@ async def global_search(
         )
     for m in mms_results:
         messages.append(
-            MessageResponse(
+            SearchResult(
                 id=m.id, source="mms", type=m.msg_box, status=message_status(m.msg_box), body=m.body,
                 readable_date=m.readable_date, date_ms=m.date_ms,
                 contact_name=m.contact_name, normalized_address=m.normalized_address,
@@ -281,7 +313,12 @@ async def global_search(
         )
 
     messages.sort(key=lambda m: m.date_ms, reverse=True)
-    return messages[:limit]
+    messages = messages[:limit]
+    groups = await members_of(session, _owned_by(current_user), {message.normalized_address for message in messages})
+    for message in messages:
+        if members := groups.get(message.normalized_address):
+            message.contact_name, message.is_group, message.members = group_name(members), True, members
+    return messages
 
 
 @router.get("/calls/{normalized_address:path}", response_model=list[CallResponse])
@@ -373,7 +410,11 @@ def _csv_cells(text: Optional[str]) -> list[str]:
 
 
 def _export_name(kind: str, address: str, extension: str) -> str:
-    return f"{kind}_{attachments.clean_name(address)[:100] or 'no_number'}{extension}"
+    name = attachments.clean_name(address)
+    if is_group(address) and len(name) > 100:
+        first = name[:85].rpartition(GROUP_SEPARATOR)[0] or name[:85]  # no half numbers
+        name = f"{first}_and_{address.count(GROUP_SEPARATOR) - first.count(GROUP_SEPARATOR)}_more"
+    return f"{kind}_{name[:100] or 'no_number'}{extension}"
 
 
 def _save_as(name: str) -> dict[str, str]:
@@ -404,12 +445,14 @@ async def export_csv(
     mms_results = (await session.execute(mms_stmt)).scalars().all()
 
     # Merge and sort by timestamp
+    members = await _members(session, current_user, normalized_address)
+    group, phone = group_name(members), ", ".join(member["address"] for member in members) or normalized_address
     rows = []
     for msg in sms_results:
         rows.append({
             "date_ms": msg.date_ms,
-            "name": msg.contact_name or "Unknown",
-            "phone": normalized_address,
+            "name": group or msg.contact_name or "Unknown",
+            "phone": phone,
             "date": msg.readable_date,
             "type": message_status(msg.type),
             "message": msg.body or "",
@@ -418,8 +461,8 @@ async def export_csv(
     for msg in mms_results:
         rows.append({
             "date_ms": msg.date_ms,
-            "name": msg.contact_name or "Unknown",
-            "phone": normalized_address,
+            "name": group or msg.contact_name or "Unknown",
+            "phone": phone,
             "date": msg.readable_date,
             "type": message_status(msg.msg_box),
             "message": msg.body or "[Media]",
@@ -476,11 +519,13 @@ async def export_json(
     )
     mms_results = (await session.execute(mms_stmt)).scalars().all()
 
+    members = await _members(session, current_user, normalized_address)
+    group = group_name(members)
     data = []
     for msg in sms_results:
         data.append({
             "date_ms": msg.date_ms,
-            "name": msg.contact_name,
+            "name": group or msg.contact_name,
             "phone": normalized_address,
             "date": msg.readable_date,
             "timestamp": _iso_time(msg.date_ms),
@@ -491,7 +536,7 @@ async def export_json(
     for msg in mms_results:
         data.append({
             "date_ms": msg.date_ms,
-            "name": msg.contact_name,
+            "name": group or msg.contact_name,
             "phone": normalized_address,
             "date": msg.readable_date,
             "timestamp": _iso_time(msg.date_ms),
@@ -503,6 +548,8 @@ async def export_json(
     # Remove internal sort key from output
     for r in data:
         del r["date_ms"]
+        if members:
+            r["members"] = members
 
     logger.info(f"User {current_user.username} initiated JSON export for contact {normalized_address}")
 
