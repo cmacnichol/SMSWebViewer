@@ -357,12 +357,12 @@ If you [run the app without login](#running-without-login), anyone who can reach
 
 ## Testing the MCP Server
 
-This application includes a built-in Model Context Protocol (MCP) server.
+This application includes a built-in Model Context Protocol (MCP) server. An AI assistant needs an [API token](#api-tokens) to use it. The token decides whose messages the assistant can read.
 
 ### 1. Local Connection (Same Machine)
-If your AI assistant is running on the same machine as your Docker container, you can instruct it to execute the MCP server directly via `docker exec`.
+If your AI assistant is running on the same machine as your Docker container, it can start the MCP server itself with `docker exec`.
 
-Add the following to your MCP settings file (e.g., `claude_desktop_config.json`):
+Add the following to your MCP settings file (e.g., `claude_desktop_config.json`), with your token in the `env` block. Then restart the assistant.
 ```json
 {
   "mcpServers": {
@@ -371,38 +371,64 @@ Add the following to your MCP settings file (e.g., `claude_desktop_config.json`)
       "args": [
         "exec",
         "-i",
+        "-u",
+        "appuser",
+        "-e",
+        "MCP_API_TOKEN",
         "smsviewer",
         "python",
-        "-c",
-        "from app.core.mcp_server import mcp; mcp.run()"
-      ]
+        "-m",
+        "app.mcp"
+      ],
+      "env": {
+        "MCP_API_TOKEN": "mcp_YOUR_TOKEN_HERE"
+      }
     }
   }
 }
 ```
+
+`smsviewer` is the name of the container. If yours has another name, as with Docker Swarm, `docker ps` shows it.
+
+If the assistant can't connect, look in its log for the MCP server. If something is wrong with the token, it says what, and how to fix it.
 
 ### 2. Remote Network Connection (via SSH)
-If you are hosting SMS Web Viewer on a separate local network server (e.g., a NAS or a Raspberry Pi) and want to connect your local AI assistant to it, you can bridge the `stdio` connection over SSH. Note: You must have passwordless SSH keys configured between your local machine and the server.
+If you are hosting SMS Web Viewer on a separate local network server (e.g., a NAS or a Raspberry Pi) and want to connect your local AI assistant to it, you can bridge the `stdio` connection over SSH. Note: You must have passwordless SSH keys configured between your local machine and the server, and your user on the server must be allowed to run `docker`. Connect once by hand first, to confirm that it is the right server.
 
-```json
-{
-  "mcpServers": {
-    "sms-viewer-remote": {
-      "command": "ssh",
-      "args": [
-        "user@192.168.1.100",
-        "docker",
-        "exec",
-        "-i",
-        "smsviewer",
-        "python",
-        "-c",
-        "\"from app.core.mcp_server import mcp; mcp.run()\""
-      ]
-    }
-  }
-}
-```
+SSH doesn't pass on an `env` block, so the token goes in a file on the server:
+
+1. On the server, create a file named `smsviewer-mcp.env` in your home folder, with this line:
+   ```
+   MCP_API_TOKEN=mcp_YOUR_TOKEN_HERE
+   ```
+2. Make sure that no other user can read it:
+   ```bash
+   chmod 600 smsviewer-mcp.env
+   ```
+3. On your local machine, add the following to your MCP settings file. Then restart the assistant.
+   ```json
+   {
+     "mcpServers": {
+       "sms-viewer-remote": {
+         "command": "ssh",
+         "args": [
+           "user@192.168.1.100",
+           "docker",
+           "exec",
+           "-i",
+           "-u",
+           "appuser",
+           "--env-file",
+           "smsviewer-mcp.env",
+           "smsviewer",
+           "python",
+           "-m",
+           "app.mcp"
+         ]
+       }
+     }
+   }
+   ```
 
 ### 3. Remote Network Connection (via SSE)
 If your AI Client supports **SSE (Server-Sent Events)** natively (such as the official `@modelcontextprotocol/inspector` or Roo Code), you do not need SSH. You can connect directly over HTTP using an [API token](#api-tokens).
@@ -413,7 +439,7 @@ If your AI Client supports **SSE (Server-Sent Events)** natively (such as the of
 
 If you [run the app without login](#running-without-login), it only answers at this address if you add `192.168.1.100` to `TRUSTED_HOSTS`.
 
-The web API and MCP accept the same tokens. A token is refused once it expires, is revoked, or its user is deleted. MCP messages sent with it are refused at once, and its open connections end within about 5 seconds. A connection accepts messages only with the token that opened it.
+The web API and MCP accept the same tokens. A token is refused once it expires, is revoked, or its user is deleted. MCP messages sent with it are refused at once, and its open connections end within about 5 seconds, also those over `docker exec` and SSH. A connection accepts messages only with the token that opened it.
 
 ### 4. LM Studio Example (SSE)
 To connect LM Studio to your SMS Web Viewer's MCP server over the local network using an API Token:
@@ -435,11 +461,16 @@ To connect LM Studio to your SMS Web Viewer's MCP server over the local network 
 
 Available Tools:
 - `query_contacts`: Look up contacts by name or phone number.
+- `get_recent_active_contacts`: List the contacts with the most recent messages.
 - `search_messages`: Perform a full-text search across all messages.
 - `get_conversation_context`: Retrieve recent messages with a specific number.
+- `get_messages_by_date_range`: Retrieve the messages with a specific number between two dates.
 - `get_conversation_text`: Retrieve raw chat logs specifically formatted for LLM summarization.
+- `get_media_attachment`: Open a picture from a message.
 - `get_communication_frequency`: Get monthly message volume statistics.
 - `get_call_stats`: Summarize call history (duration, missed vs. answered).
+- `get_database_stats`: Count the stored messages and calls, and show how the last sync went.
+- `trigger_background_sync`: Start a sync with Google Drive.
 
 ## Running the tests
 
@@ -470,7 +501,7 @@ In PowerShell, set the address first with `$env:TEST_DATABASE_URL = "postgresql+
 
 Tests listed as `XFAIL` describe known bugs, each with its issue number. When you fix one, the run fails until you remove its `known_bug` marker in `tests/test_known_bugs.py`.
 
-Every pull request runs the tests on both databases and checks that the Docker image builds.
+Every pull request runs the tests on both databases, and checks that the Docker image builds and that no installed package has a known security advisory. Advisories that don't apply to this app are listed in `.github/workflows/tests.yml`, each with the reason.
 
 ## Credits
 

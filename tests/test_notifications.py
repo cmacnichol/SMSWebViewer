@@ -151,11 +151,11 @@ def test_each_address_that_fails_is_reported(admin, service, allow_private):
         f"json://127.0.0.1:1/{SECRET}, jsons://{service.host}/{SECRET}, mqtt://{SECRET}@127.0.0.1/a",
     )
     unknown = "Apprise doesn't know this kind of address. It should look like discord://webhook_id/webhook_token."
-    wiki = "https://github.com/caronc/apprise/wiki"
     assert problems == [
         f"Address 1: {unknown}",
         f"Address 2 (nosuchthing://...): {unknown}",
-        f"Address 3 (discord://...): It is incomplete or has a mistake in it. Compare it with {wiki}/Notify_discord",
+        f"Address 3 (discord://...): It is incomplete or has a mistake in it. Compare it with "
+        "https://appriseit.com/services/discord/",
         "Address 5 (json://...): The service answered with error 401 Unauthorized.",
         "Address 6 (json://...): Its host name can't be found.",
         "Address 7 (json://...): No connection could be made.",

@@ -284,7 +284,8 @@ def test_messages_to_the_ai_tools_have_the_small_limit(live_app, admin, new_clie
     assistant.headers["Authorization"] = f"Bearer {token}"
 
     with assistant.stream("GET", "/mcp/sse/") as events:
-        address = next(line.removeprefix("data: ") for line in events.iter_lines() if line.startswith("data: "))
+        lines = events.iter_lines()  # the connection ends when nothing refers to this any more
+        address = next(line.removeprefix("data: ") for line in lines if line.startswith("data: "))
         about_us = {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}
         start = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": about_us}
         too_long = {**start, "params": {**about_us, "text": "a" * 100_000}}

@@ -10,7 +10,6 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import HTTPException, Request
-from python_multipart.exceptions import FormParserError
 from starlette.datastructures import Headers, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import ClientDisconnect
@@ -97,8 +96,9 @@ async def receive_backup(request: Request, show_progress: Callable[..., Awaitabl
         except (ClientDisconnect, TimeoutError):
             logger.info("An upload stopped before the whole file had arrived.")
             raise HTTPException(400, "The upload stopped before the whole file had arrived.")
-        except (MultiPartException, FormParserError) as error:
-            raise HTTPException(400, f"The upload could not be read: {error}")
+        except MultiPartException as error:
+            # Where the form is damaged is only in the error that caused this one
+            raise HTTPException(400, f"The upload could not be read: {error.__cause__ or error}")
 
         file, file_type = form.get("file"), form.get("file_type")
         if not isinstance(file, UploadFile) or not isinstance(file_type, str):
@@ -107,6 +107,6 @@ async def receive_backup(request: Request, show_progress: Callable[..., Awaitabl
             raise HTTPException(413, upload_too_large())
         yield file.file, file_type
     finally:
-        # Starlette itself leaves a partly received file open, and so on the disk, if the sender disconnects
+        # Starlette itself only closes the file, and so deletes it from the disk, if it can't read the form
         for stored_file in parser._files_to_close_on_error:
             stored_file.close()
