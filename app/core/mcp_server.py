@@ -17,6 +17,7 @@ from app.core.security import check_api_token
 from app.models.call import Call
 from app.models.mms import MMS, MMSPart
 from app.models.sms import SMS
+from app.services.message_status import message_status
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,8 @@ async def query_contacts(search: str) -> list[dict]:
 
 @mcp.tool()
 async def search_messages(query: str, limit: int = 50) -> list[dict]:
-    """Full-text search across all SMS and MMS messages. Query must be 1-500 characters."""
+    """Full-text search across all SMS and MMS messages. Query must be 1-500 characters.
+    The status says whether a message was really sent. Drafts and failed messages have the direction "sent" too."""
     if not query or len(query) > 500:
         return [{"error": "Search query must be between 1 and 500 characters."}]
     async with async_session_maker() as session:
@@ -142,6 +144,7 @@ async def search_messages(query: str, limit: int = 50) -> list[dict]:
                     "body": r.body,
                     "date": r.readable_date,
                     "direction": "received" if r.type == 1 else "sent",
+                    "status": message_status(r.type),
                 }
             )
         for r in mms_results:
@@ -153,6 +156,7 @@ async def search_messages(query: str, limit: int = 50) -> list[dict]:
                     "body": r.body,
                     "date": r.readable_date,
                     "direction": "received" if r.msg_box == 1 else "sent",
+                    "status": message_status(r.msg_box),
                 }
             )
         return results[:limit]
@@ -164,6 +168,7 @@ async def get_conversation_context(
 ) -> list[dict]:
     """Retrieve the last N messages with a specific number. 
     If a message contains media, it will list the attachment IDs which can be retrieved using the get_media_attachment tool.
+    The status says whether a message was really sent. Drafts and failed messages have the direction "sent" too.
     """
     async with async_session_maker() as session:
         # Fetch SMS
@@ -194,6 +199,7 @@ async def get_conversation_context(
                 "body": r.body,
                 "date": r.readable_date,
                 "direction": "received" if r.type == 1 else "sent",
+                "status": message_status(r.type),
                 "date_ms": r.date_ms,
             })
             
@@ -212,6 +218,7 @@ async def get_conversation_context(
                 "body": r.body,
                 "date": r.readable_date,
                 "direction": "received" if r.msg_box == 1 else "sent",
+                "status": message_status(r.msg_box),
                 "date_ms": r.date_ms,
                 "attachments": attachments
             })
@@ -296,7 +303,8 @@ async def get_recent_active_contacts(limit: int = 10) -> list[dict]:
 async def get_messages_by_date_range(
     normalized_number: str, start_date_iso: str, end_date_iso: str
 ) -> list[dict]:
-    """Retrieve messages with a specific number within a date range. Dates should be ISO format (e.g. 2024-01-01T00:00:00)."""
+    """Retrieve messages with a specific number within a date range. Dates should be ISO format (e.g. 2024-01-01T00:00:00).
+    The status says whether a message was really sent. Drafts and failed messages have the direction "sent" too."""
     try:
         start_dt = datetime.fromisoformat(start_date_iso.replace("Z", "+00:00"))
         end_dt = datetime.fromisoformat(end_date_iso.replace("Z", "+00:00"))
@@ -332,6 +340,7 @@ async def get_messages_by_date_range(
                 "body": r.body,
                 "date": r.readable_date,
                 "direction": "received" if r.type == 1 else "sent",
+                "status": message_status(r.type),
                 "date_ms": r.date_ms,
             })
             
@@ -350,6 +359,7 @@ async def get_messages_by_date_range(
                 "body": r.body,
                 "date": r.readable_date,
                 "direction": "received" if r.msg_box == 1 else "sent",
+                "status": message_status(r.msg_box),
                 "date_ms": r.date_ms,
                 "attachments": attachments
             })
@@ -425,6 +435,7 @@ async def get_conversation_text(normalized_number: str, days: int = 30) -> str:
                 "date_ms": r.date_ms,
                 "readable_date": r.readable_date,
                 "is_me": r.type != 1,
+                "status": message_status(r.type),
                 "contact_name": r.contact_name or r.normalized_address
             })
         for r in mms_results:
@@ -433,6 +444,7 @@ async def get_conversation_text(normalized_number: str, days: int = 30) -> str:
                 "date_ms": r.date_ms,
                 "readable_date": r.readable_date,
                 "is_me": r.msg_box != 1,
+                "status": message_status(r.msg_box),
                 "contact_name": r.contact_name or r.normalized_address
             })
             
@@ -444,6 +456,8 @@ async def get_conversation_text(normalized_number: str, days: int = 30) -> str:
         lines = []
         for c in combined:
             speaker = "Me" if c["is_me"] else c["contact_name"]
+            if c["status"] not in ("Received", "Sent"):
+                speaker += f" ({c['status']})"
             body = c["body"] or "[Media/Empty]"
             lines.append(f"[{c['readable_date']}] {speaker}: {body}")
             
