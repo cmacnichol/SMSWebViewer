@@ -9,6 +9,7 @@ with streaming iterparse.
 
 import base64
 import logging
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from typing import BinaryIO
@@ -55,12 +56,56 @@ def _safe_str(val, max_len=None):
     return s
 
 
+# Some apps write an emoji as the codes of its two UTF-16 halves, like &#55356;&#57134; or &#xD83C;&#xDF2E; for a taco.
+# XML doesn't allow the codes of halves (55296 to 57343), and a single one makes the whole file unreadable.
+# The decimal part also matches some of the codes next to them, which stay the same.
+_HALVES = re.compile(rb"(?:&#(?:5[5-7]\d{3}|x[dD][89a-fA-F][\da-fA-F]{2});)+")
+# A first half (up to 56319) that may belong to what comes next, or a code that isn't complete, or both
+_UNFINISHED = re.compile(
+    rb"(?:&#(?:55\d{3}|56[0-2]\d\d|563[01]\d|x[dD][89abAB][\da-fA-F]{2});)?(?:&[#x\da-fA-F]{0,6})?\Z"
+)
+_LONGEST_UNFINISHED = len("&#55356;&#57134")
+
+
+def _join_halves(block: bytes) -> bytes:
+    """Write emoji with one code each. A half on its own becomes the replacement character."""
+    # Most blocks have no such codes, and finding that out this way is many times faster
+    if b"&#5" in block or b"&#x" in block:
+        return _HALVES.sub(_join, block)
+    return block
+
+
+def _join(codes: re.Match) -> bytes:
+    halves = [int(code.replace(b"x", b"0x"), 0) for code in codes[0][2:-1].split(b";&#")]
+    text = b"".join(half.to_bytes(2, "little") for half in halves).decode("utf-16-le", "replace")
+    return text.encode("ascii", "xmlcharrefreplace")
+
+
+class _WithJoinedHalves:
+    """Reads a backup in blocks, like the file itself, but emoji that are written as two halves have one code."""
+
+    def __init__(self, xml_file: BinaryIO):
+        self._file = xml_file
+        self._rest = b""
+
+    def read(self, size: int) -> bytes:
+        while new := self._file.read(size):
+            block = self._rest + new
+            # Always matches, but mostly nothing at the very end
+            end = _UNFINISHED.search(block, max(0, len(block) - _LONGEST_UNFINISHED)).start()
+            self._rest = block[end:]
+            if end:  # an empty block would mean that the file has ended
+                return _join_halves(block[:end])
+        rest, self._rest = self._rest, b""
+        return _join_halves(rest)
+
+
 def _finished_elements(xml_file: BinaryIO) -> Iterator[ET.Element]:
     """Give out each element once all of it has been read, and then forget it."""
     root, depth = None, 0
     # Use defusedxml parser for protection against XXE attacks
     parser = DefusedXMLParser()
-    for event, elem in ET.iterparse(xml_file, events=("start", "end"), parser=parser):
+    for event, elem in ET.iterparse(_WithJoinedHalves(xml_file), events=("start", "end"), parser=parser):
         if event == "start":
             root = elem if root is None else root
             depth += 1
