@@ -108,12 +108,13 @@ Your first password is in the log, which `docker-compose logs smsviewer` shows. 
 - **Multi-User Management** - Support for multiple users with configurable permission levels, role-based access control, and password authentication (can be disabled via `AUTH_MODE=NONE`).
 - **AI-Ready (MCP Enabled)** - Built with an integrated Model Context Protocol (FastMCP) server to expose your database to external AI agents securely. Generate personal [API tokens](#api-tokens) directly from the UI, which can only read messages and start a sync.
 - **Full Privacy** - No telemetry. Operates entirely on your local machine using your own Google API credentials.
+- **No Other Sites Needed** - Everything on the page comes from the app itself, so it also works without internet access, and opening it tells no other site about you. Only the descriptions of the web API for developers, at `/docs` and `/redoc`, load a library from jsDelivr, which your browser checks before it runs.
 - **Continuous Improvement** - See the [CHANGELOG](CHANGELOG.md) for the latest features, security patches, and memory optimizations.
 
 ## Tech Stack
 
 - **Backend**: Python 3.11 with FastAPI and SQLAlchemy
-- **Frontend**: Vanilla Javascript, HTML5, and Bootstrap 5.3
+- **Frontend**: Vanilla Javascript, HTML5, and Bootstrap 5.3. The libraries are in `app/static/vendor`, where `SOURCES.txt` lists their versions and checksums
 - **Database**: SQLite or PostgreSQL (stores messages, calls, configuration, and sync states)
 
 ## Data Persistence
@@ -286,6 +287,8 @@ If you already have a proxy, open the app through it and look in the app's log. 
 If there are several proxies in a row, list them all. Names don't work, only addresses such as `172.18.0.2` and networks such as `172.18.0.0/16`. Only list a network if no visitor can have an address in it, because the app believes whatever is sent from there. The app doesn't start if it can't read the list.
 
 From then on, always open the app through the proxy. A browser that is logged in over HTTPS can't also log in without it at the same host name. With Google Drive, change `OAUTH_REDIRECT_URI` to the new address too.
+
+The app tells browsers to run only its own scripts, and not to show it inside other sites, such as a dashboard that opens apps in a frame. Let the proxy pass on the headers `Content-Security-Policy`, `X-Frame-Options`, `X-Content-Type-Options` and `Referrer-Policy` as they are. If a proxy or a service such as Cloudflare adds its own scripts to pages, browsers refuse those. The app doesn't send `Strict-Transport-Security`, which makes browsers insist on HTTPS. Add it in the proxy if you want it.
 
 ### Running Without Login
 

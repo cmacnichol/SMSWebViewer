@@ -1,0 +1,49 @@
+Libraries that the page loads from the app itself, unchanged from their packages on npm.
+
+Each part below has the address of the package, the checksum that npm publishes for all of it, and the SHA-256
+checksums of the files that were taken from it. tests/test_browser_security.py checks that they still match.
+
+To update a library, download its new package, compare it with the checksum that `npm view <name>@<version> dist.integrity`
+shows, replace the files here, and change its part below.
+
+
+bootstrap 5.3.9 (MIT)
+https://registry.npmjs.org/bootstrap/-/bootstrap-5.3.9.tgz
+sha512-20cU0rcfw8WdxtVbmfU+xT2EjvVTw9Ror/h1Qvd7DXCujRg8OO9mdBCsmTHdJFf3BuadmBNJtgIuUXsBqSkk/w==
+
+bc0cd18d94c028f1c0b62ec9fdaddcb9921c1e07c29cf52dc7df8cca9daf2488  bootstrap/LICENSE
+9caac977a0af0c2229abd397eee3345899c4020da2a1a0b711c1cc543fe3719d  bootstrap/bootstrap.min.css
+4ad2ad30a7df1fa0a615c4cfeb1aeffbe92019a8dff0262c99464acbd56dca5c  bootstrap/bootstrap.bundle.min.js
+
+
+@fortawesome/fontawesome-free 6.7.2 (icons CC BY 4.0, fonts SIL OFL 1.1, code MIT)
+https://registry.npmjs.org/@fortawesome/fontawesome-free/-/fontawesome-free-6.7.2.tgz
+sha512-JUOtgFW6k9u4Y+xeIaEiLr3+cjoUPiAuLXoyKOJSia6Duzb7pq+A76P9ZdPDoAoxHdHzq6gE9/jKBGXlZT8FbA==
+
+9b914eae88817d63b576eab5aafde7068c7a1abae125d7cdfb034f1da43a9afc  fontawesome/LICENSE.txt
+74005d7c17d4a02f2f25404ec0655d9bc2fdaa53166874c87d7b7eec69d9088a  fontawesome/css/all.min.css
+d7236a19bf23cbb2027280e8f51dc99d6c45976a2ed60de73382b034b18a2b68  fontawesome/webfonts/fa-brands-400.woff2
+aa75998623a391e61c6901794ace832e3ecdd288b56d608f21bea0411acc0b8e  fontawesome/webfonts/fa-solid-900.woff2
+
+
+@fontsource-variable/inter 5.3.2 (SIL OFL 1.1)
+https://registry.npmjs.org/@fontsource-variable/inter/-/inter-5.3.2.tgz
+sha512-uCZvVMkXSHx/ZIfx4ahVFFH1iyI+Lm2utPI5X12NXXfoAjWBm50tC6N9clm5vBrAl0Fm0sa5Vrnr1qYGcEs67A==
+
+3b0a5fca3d17942cde889069889dedbbbd075e9b599968c82a95f4d944e9b345  inter/LICENSE
+85daf1376862aed7ef45155866b3f6fa42c17a9f4ab6d9d7c68c2f66e5c3b8e3  inter/wght.css
+3dbdfc81234bd786067d769931f1d0906c68d28680f642b5a3f2de7b46abb0fe  inter/files/inter-cyrillic-ext-wght-normal.woff2
+1edcfd00add24ab7d3d5615c581ebcfcb05f18490679092d25ed39551dba086c  inter/files/inter-cyrillic-wght-normal.woff2
+9f4d457df581f97116a801ebbb317f42fd18c15362ac63622dcd783d757de798  inter/files/inter-greek-ext-wght-normal.woff2
+3200c2fa36ae1ea9bf3090889e9c3fb97cab4422df551400eb46c2dca3c93ae3  inter/files/inter-greek-wght-normal.woff2
+b3d4ae8f6a279afbc6693def1554dfdd725aa35e3fef0ded09e227c644a858be  inter/files/inter-vietnamese-wght-normal.woff2
+8bfb02595f5ea5b0869793008207c2b3cd9f8bebb4760c53f761c23c5d80b110  inter/files/inter-latin-ext-wght-normal.woff2
+7607354f1c7c3affaa83d5efbc70b35528d5f4a9d2976f5537c21a5ffc9caa90  inter/files/inter-latin-wght-normal.woff2
+
+
+jspdf 4.2.1 (MIT)
+https://registry.npmjs.org/jspdf/-/jspdf-4.2.1.tgz
+sha512-YyAXyvnmjTbR4bHQRLzex3CuINCDlQnBqoSYyjJwTP2x9jDLuKDzy7aKUl0hgx3uhcl7xzg32agn5vlie6HIlQ==
+
+dc388ec35ff463288cdde3588a36fd4ed12a45deff053243b37309acc9ef583b  jspdf/LICENSE
+e6551fcdc32f09d6853b2c5126d18d01d9447e0da618a41a11ebeee0f6c20d54  jspdf/jspdf.umd.min.js

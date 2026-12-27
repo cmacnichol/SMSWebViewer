@@ -869,6 +869,8 @@ async function triggerSync() {
     }
 }
 
+syncBtn.addEventListener('click', triggerSync);
+
 async function loadContacts() {
     const request = ++lastRequest;
     const search = contactSearch.value.trim();
@@ -1279,6 +1281,10 @@ document.getElementById('login-form')?.addEventListener('submit', async (e) => {
         btn.disabled = false;
         btn.innerHTML = originalBtnText;
     }
+});
+
+document.getElementById('btn-oidc-login').addEventListener('click', () => {
+    window.location.href = `${API_BASE}/user/oidc/login`;
 });
 
 document.getElementById('btn-logout')?.addEventListener('click', async (e) => {
