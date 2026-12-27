@@ -894,11 +894,17 @@
     </div>
 
     <!-- Tokens Modal -->
-    <div class="modal fade" id="tokensModal" tabindex="-1" aria-hidden="true">
+    <div
+      class="modal fade"
+      id="tokensModal"
+      tabindex="-1"
+      aria-labelledby="tokensModalLabel"
+      aria-hidden="true"
+    >
       <div class="modal-dialog">
         <div class="modal-content">
           <div class="modal-header">
-            <h5 class="modal-title">API Tokens</h5>
+            <h5 class="modal-title" id="tokensModalLabel">API Tokens</h5>
             <button
               type="button"
               class="btn-close"
@@ -909,9 +915,11 @@
           <div class="modal-body">
             <p class="small text-muted">
               Generate API Tokens to connect MCP compatible agents (like Claude
-              Desktop or LM Studio) to your database over the local network.
+              Desktop or LM Studio) to your database over the local network. A
+              token can only read messages, calls and statistics, and start a
+              sync.
             </p>
-            <div class="mb-3">
+            <form id="token-form" class="mb-3">
               <input
                 type="text"
                 id="token-description-input"
@@ -919,15 +927,32 @@
                 placeholder="Description (e.g. LM Studio Desktop)"
                 aria-label="Token description"
               />
+              <label class="form-label small mb-1" for="token-lifetime-select"
+                >Lifetime</label
+              >
+              <select
+                id="token-lifetime-select"
+                class="form-select form-select-sm mb-2"
+              >
+                <option value="30">30 days</option>
+                <option value="90" selected>90 days</option>
+                <option value="365">1 year</option>
+                <option value="">Never expires</option>
+              </select>
               <div id="global-token-container" class="form-check d-none">
                 <input
                   class="form-check-input"
                   type="checkbox"
                   id="global-token-check"
+                  aria-describedby="global-token-help"
                 />
                 <label class="form-check-label" for="global-token-check">
                   Make Global Token (Admin Only)
                 </label>
+                <div id="global-token-help" class="form-text mt-0">
+                  An AI assistant with a global token can read the messages and
+                  calls of every user, not only yours.
+                </div>
               </div>
               <button
                 id="btn-generate-token"
@@ -935,7 +960,7 @@
               >
                 Generate New Token
               </button>
-            </div>
+            </form>
 
             <div id="new-token-alert" class="alert alert-success d-none">
               <strong>New Token (Save it now!):</strong><br />

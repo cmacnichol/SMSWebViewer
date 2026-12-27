@@ -14,7 +14,8 @@ from app.models import ApiToken
 from tests.support import checked, get_json
 
 REQUESTS = {
-    "web API": ("GET", "/api/user/me"),
+    "web API": ("GET", "/api/stats"),
+    "web API, only after a login": ("GET", "/api/user/me"),
     "MCP connection": ("GET", "/mcp/sse/"),
     "MCP message": ("POST", "/mcp/messages/"),
 }
@@ -125,7 +126,7 @@ def stop_token(request, live_app, admin, regular_user, token):
 @pytest.mark.parametrize("expires_at", [None, from_now(hours=1)], ids=["never expires", "expires later"])
 def test_a_valid_token_is_accepted(live_app, anonymous, token, expires_at):
     change_token(live_app, token, expires_at=expires_at)
-    assert checked(anonymous.get("/api/user/me", headers=bearer(token))).json()["username"] == "robin"
+    assert checked(anonymous.get("/api/stats", headers=bearer(token))).json()["total_sms"] == 0
     with connect(anonymous, token) as connection:
         assert connection.call("get_database_stats")["total_sms"] == 0
 
