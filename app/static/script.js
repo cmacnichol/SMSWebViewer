@@ -141,6 +141,17 @@ function groupMark(members) {
         make('i', { className: 'fas fa-users', ariaHidden: 'true' }), ` Group of ${members.length}`);
 }
 
+// ---- Senders in a Group ----
+function senderName(msg) {
+    return msg.sender ? msg.sender.name || msg.sender.address : 'Unknown sender';
+}
+
+// How a message got here, such as "Sent", or "Received from Ada Example" if that was in a group
+function statusInGroup(msg) {
+    if (msg.type !== 1) return msg.status;
+    return `${msg.status} from ${msg.sender ? senderName(msg) : 'an unknown sender'}`;
+}
+
 // ---- Global Search ----
 const globalSearchEl = document.getElementById('global-search');
 globalSearchEl.addEventListener('keypress', async (e) => {
@@ -204,7 +215,7 @@ function renderGlobalSearchResults(messages, query) {
                     make('strong', {}, msg.is_group ? null : make('i', { className: 'fas fa-user-circle text-muted me-1' }), displayContact),
                     make('small', { className: `text-muted${msg.is_group ? ' beside-group' : ''}` }, dateStr)),
                 notSentMark(msg)
-                    || make('div', { className: 'small text-muted mb-2' }, make('i', { className: icon }), ` ${msg.status}`),
+                    || make('div', { className: 'small text-muted mb-2' }, make('i', { className: icon }), ` ${msg.is_group ? statusInGroup(msg) : msg.status}`),
                 make('div', { className: `message-bubble w-100 ${isIncoming ? 'incoming' : 'outgoing'}`, style: 'max-width: 100%' },
                     highlighted(msg.body || '', query))));
         card.setAttribute('role', 'button');
@@ -400,8 +411,18 @@ function notSentMark(msg) {
         make('i', { className: 'fas fa-exclamation-circle me-1', ariaHidden: 'true' }), msg.status);
 }
 
+// Whether two messages in a row look like one block. In a group that takes the same sender, and only the first message
+// of a block shows the name, so a date label can't be in between.
+function belongTogether(msg, nextMsg, inGroup) {
+    if (!msg || !nextMsg || msg.type !== nextMsg.type || nextMsg.date_ms - msg.date_ms >= 120000) return false;
+    if (!inGroup || msg.type !== 1) return true;
+    return Boolean(msg.sender) && msg.sender.address === nextMsg.sender?.address
+        && dayName(msg.date_ms) === dayName(nextMsg.date_ms);
+}
+
 function messageRows(chunk) {
     const fragment = document.createDocumentFragment();
+    const inGroup = groupMembers.has(currentContact);
     let prevMsg = null;
 
     chunk.forEach((msg, i) => {
@@ -417,8 +438,8 @@ function messageRows(chunk) {
 
         let clusterCls = '';
         const nextMsg = chunk[i+1];
-        const isSamePrev = prevMsg && prevMsg.type === msg.type && (msg.date_ms - prevMsg.date_ms) < 120000;
-        const isSameNext = nextMsg && nextMsg.type === msg.type && (nextMsg.date_ms - msg.date_ms) < 120000;
+        const isSamePrev = belongTogether(prevMsg, msg, inGroup);
+        const isSameNext = belongTogether(msg, nextMsg, inGroup);
         
         if (isSamePrev && isSameNext) clusterCls = 'cluster-middle';
         else if (isSamePrev) clusterCls = 'cluster-bottom';
@@ -428,6 +449,13 @@ function messageRows(chunk) {
 
         const bubble = document.createElement('div');
         bubble.className = `message-bubble ${isIncoming ? 'incoming' : 'outgoing'} ${clusterCls}`;
+
+        if (inGroup && isIncoming) {
+            // Screen readers say the name for each message, also where it can't be seen
+            bubble.appendChild(make('div', {
+                className: `message-sender ${isSamePrev ? 'visually-hidden' : ''}`, title: msg.sender?.address ?? '',
+            }, msg.sender ? highlighted(senderName(msg), conversationSearch.value.trim()) : senderName(msg)));
+        }
 
         if (msg.body) {
             bubble.appendChild(make('div', {}, highlighted(msg.body, conversationSearch.value.trim())));
@@ -515,12 +543,13 @@ async function updateMessages(messages) {
     renderedCount = total - start;
 
     updateList(chatWindow, [...messageRows(currentMessagesToRender.slice(start)).children], (old, row) => {
-        // A message never changes, but its corners depend on the messages around it
+        // A message never changes, but its corners depend on the messages around it, and its sender can become known
         const bubble = old.querySelector('.message-bubble');
         const highlight = bubble.classList.contains('highlight-pulse');
         old.className = row.className;
         bubble.className = row.querySelector('.message-bubble').className;
         bubble.classList.toggle('highlight-pulse', highlight);
+        bubble.querySelector('.message-sender')?.replaceWith(row.querySelector('.message-sender'));
     });
 }
 
@@ -651,6 +680,7 @@ function updateSyncStatus(data) {
         if (data.stats.mms !== undefined) parts.push(`${data.stats.mms} MMS`);
         if (data.stats.calls !== undefined) parts.push(`${data.stats.calls} calls`);
         if (data.stats.missing_attachments) parts.push(`${data.stats.missing_attachments} missing attachment(s) added`);
+        if (data.stats.missing_senders) parts.push(`${data.stats.missing_senders} missing sender(s) added`);
         syncStats.textContent = parts.length > 0 ? `(${parts.join(', ')})` : '';
     } else if (data.status === 'running') {
         syncStats.textContent = '';
@@ -965,7 +995,8 @@ function filterMessages() {
     if (endVal) endMs = new Date(endVal + "T23:59:59").getTime();
 
     currentMessagesToRender = conversationData.filter(msg => {
-        if (term && (!msg.body || !msg.body.toLowerCase().includes(term))) {
+        const texts = [msg.body, msg.sender && senderName(msg)];
+        if (term && !texts.some(text => text?.toLowerCase().includes(term))) {
             return false;
         }
         if (startMs && msg.date_ms < startMs) return false;
@@ -1037,13 +1068,13 @@ document.getElementById('export-pdf').addEventListener('click', async (e) => {
     doc.setFontSize(10);
 
     conversationData.forEach((msg, i) => {
-        const header = `${i + 1}. ${msg.status} (${drawable(msg.readable_date || '')})`;
+        const header = drawable(`${i + 1}. ${members ? statusInGroup(msg) : msg.status} (${msg.readable_date || ''})`);
         const body = drawable(msg.body || '');
         const lines = doc.splitTextToSize(body, 180);
 
-        makeRoom(2); // for the first line of the message too
         doc.setTextColor(100);
-        doc.text(header, 10, y); y += 6;
+        // The last line of the header needs room for the first one of the message too
+        doc.splitTextToSize(header, 190).forEach(line => { makeRoom(2); doc.text(line, 10, y); y += 6; });
         doc.setTextColor(50);
         lines.forEach(line => { makeRoom(1); doc.text(line, 10, y); y += 6; });
         y += 4;

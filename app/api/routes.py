@@ -28,11 +28,12 @@ from app.models.call import Call
 from app.models.mms import MMS, MMSPart
 from app.models.sms import SMS
 from app.services import attachments
-from app.services.groups import Member, find_groups, group_name, in_group, members_of
+from app.services.groups import Member, find_groups, group_name, in_group, members_of, sender_name, senders_of
 from app.services.message_status import message_status
 from app.services.normalization import GROUP_SEPARATOR, is_group
 from app.services.pipeline import (
     describe_failed_upload,
+    describe_filled_in,
     get_sync_status,
     ingest_calls_file,
     ingest_sms_mms_file,
@@ -92,6 +93,7 @@ class MessageResponse(BaseModel):
     date_ms: int
     contact_name: Optional[str] = None
     normalized_address: Optional[str] = None
+    sender: Optional[Member] = None  # of a message received in a group, or None if the backup doesn't tell
     has_media: bool = False
     media_parts: list[MediaPart] = []
 
@@ -261,8 +263,10 @@ async def get_conversation(
 
     if members := await _members(session, current_user, normalized_address):
         name = group_name(members)
+        senders = await senders_of(session, _owned_by(current_user), mms_results, {normalized_address: members})
         for message in messages:
             message.contact_name = name
+            message.sender = senders.get(message.id) if message.source == "mms" else None
     messages.sort(key=lambda m: m.date_ms)
     return messages
 
@@ -319,9 +323,11 @@ async def global_search(
     messages.sort(key=lambda m: m.date_ms, reverse=True)
     messages = messages[:limit]
     groups = await members_of(session, _owned_by(current_user), {message.normalized_address for message in messages})
+    senders = await senders_of(session, _owned_by(current_user), mms_results, groups)
     for message in messages:
         if members := groups.get(message.normalized_address):
             message.contact_name, message.is_group, message.members = group_name(members), True, members
+            message.sender = senders.get(message.id) if message.source == "mms" else None
     return messages
 
 
@@ -451,6 +457,7 @@ async def export_csv(
     # Merge and sort by timestamp
     members = await _members(session, current_user, normalized_address)
     group, phone = group_name(members), ", ".join(member["address"] for member in members) or normalized_address
+    senders = await senders_of(session, _owned_by(current_user), mms_results, {normalized_address: members})
     rows = []
     for msg in sms_results:
         rows.append({
@@ -461,6 +468,7 @@ async def export_csv(
             "type": message_status(msg.type),
             "message": msg.body or "",
             "source": "SMS",
+            "sender": sender_name(None) if msg.type == 1 else "",
         })
     for msg in mms_results:
         rows.append({
@@ -471,17 +479,20 @@ async def export_csv(
             "type": message_status(msg.msg_box),
             "message": msg.body or "[Media]",
             "source": "MMS",
+            "sender": sender_name(senders.get(msg.id)) if msg.msg_box == 1 else "",
         })
     rows.sort(key=lambda r: r["date_ms"])
 
     output = io.StringIO()
     # Quoted, or a spreadsheet that also splits at commas or semicolons could start a formula inside a message
     writer = csv.writer(output, delimiter="\t", quoting=csv.QUOTE_ALL)
-    writer.writerow(["Name", "Phone", "Date", "Type", "Source", "Message"])
+    writer.writerow(["Name", "Phone", "Date", "Type", "Source", "Message", *(["Sender"] if members else [])])
     for row in rows:
         cells = [row["name"], row["phone"], row["date"], row["type"], row["source"]]
-        # The rest of a very long message goes into the columns after it
-        writer.writerow([*(_csv_cells(cell)[0] for cell in cells), *_csv_cells(row["message"])])
+        message, *rest = _csv_cells(row["message"])
+        sender = _csv_cells(row["sender"])[:1] if members else []
+        # The rest of a very long message goes into columns without a name, after all others
+        writer.writerow([*(_csv_cells(cell)[0] for cell in cells), message, *sender, *rest])
 
     logger.info(f"User {current_user.username} initiated CSV export for contact {normalized_address}")
 
@@ -525,6 +536,7 @@ async def export_json(
 
     members = await _members(session, current_user, normalized_address)
     group = group_name(members)
+    senders = await senders_of(session, _owned_by(current_user), mms_results, {normalized_address: members})
     data = []
     for msg in sms_results:
         data.append({
@@ -536,6 +548,7 @@ async def export_json(
             "type": msg.type,
             "source": "sms",
             "body": msg.body,
+            "sender": None,
         })
     for msg in mms_results:
         data.append({
@@ -547,6 +560,7 @@ async def export_json(
             "type": msg.msg_box,
             "source": "mms",
             "body": msg.body,
+            "sender": senders.get(msg.id),
         })
     data.sort(key=lambda r: r["date_ms"])
     # Remove internal sort key from output
@@ -554,6 +568,8 @@ async def export_json(
         del r["date_ms"]
         if members:
             r["members"] = members
+        else:
+            del r["sender"]
 
     logger.info(f"User {current_user.username} initiated JSON export for contact {normalized_address}")
 
@@ -659,10 +675,11 @@ async def upload_xml(
             else:
                 sms_count, mms_count = await ingest_sms_mms_file(backup, current_user.id, progress)
                 logger.info(f"User {current_user.username} manually uploaded an SMS/MMS XML backup ({sms_count} SMS, {mms_count} MMS).")
-                message, attachment_count = "SMS/MMS ingested successfully", added["missing_attachments"]
-                if attachment_count:
-                    message += f". {attachment_count} missing attachment(s) added to messages that were already here."
-                return {"message": message, "sms": sms_count, "mms": mms_count, "missing_attachments": attachment_count}
+                message = "SMS/MMS ingested successfully"
+                if filled_in := describe_filled_in(added):
+                    message += f". {filled_in} added to messages that were already here."
+                counts = {name: added[name] for name in ("sms", "mms", "missing_attachments", "missing_senders")}
+                return {"message": message, **counts}
     except HTTPException:
         raise
     except AlreadyImporting as error:
