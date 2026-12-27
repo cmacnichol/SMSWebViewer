@@ -54,16 +54,19 @@ async def _count_earlier_imports(
     if not config or config.earlier_sync_folder_id != folder_id:
         return
     earlier = []
-    for files, last_modified in ((sms, config.last_sms_modified), (calls, config.last_calls_modified)):
+    for files, last_modified, time in (
+        (sms, config.last_sms_modified, config.earlier_sms_time),
+        (calls, config.last_calls_modified, config.earlier_calls_time),
+    ):
         if last_modified is None:
-            until = config.earlier_sync_time or ""
+            until = time or ""
             seen = [file for file in files if not file.is_document and file.modified <= until]
             # Something else, such as a compressed copy, can be newer than the newest backup
             earlier += sorted(seen, key=lambda file: (file.name.lower().endswith(".xml"), _age(file)))[:-1]
         else:
             earlier += [file for file in files if file.modified <= last_modified]
     await _save(session, user_id, earlier)
-    config.earlier_sync_folder_id = config.earlier_sync_time = None
+    config.earlier_sync_folder_id = config.earlier_sms_time = config.earlier_calls_time = None
     config.last_sms_modified = config.last_calls_modified = None
 
 

@@ -85,6 +85,8 @@ def _files(sms=(), calls_=()):
         # Syncs have failed since the newest message, or 1.3.4 has saved that one is running after it has succeeded
         ({"sms": None, "calls_": day(5), "status": "error", "newest": SECOND_EVENING}, _files([2, 3, 4, 5])),
         ({"sms": None, "calls_": day(5), "status": "running", "newest": SECOND_EVENING}, _files([2, 3, 4, 5])),
+        # The newest call is from later than the newest message, so fewer of the calls are read again
+        ({"sms": None, "calls_": None, "status": "running", "newest": SECOND_EVENING}, _files([2, 3, 4, 5], [3, 4, 5])),
         # The newest message is from a time after the last sync, which can't be right
         ({"sms": None, "calls_": day(5), "status": "error"}, _files([3, 4, 5])),
         ({"sms": None, "calls_": day(5), "status": "error", "newest": 9 * 10**18}, _files([3, 4, 5])),
@@ -98,6 +100,7 @@ def _files(sms=(), calls_=()):
         "newest again",
         "failed since the newest message",
         "status is wrong",
+        "status is wrong for both",
         "date is wrong",
         "date is far too late",
         "date is far too early",
@@ -205,10 +208,10 @@ def test_an_interrupted_upgrade_changes_nothing_and_can_start_again(database, st
     assert database.contents() == before
 
     database.start_app()
-    columns = "earlier_sync_folder_id, earlier_sync_time, last_sms_modified, last_calls_modified"
+    columns = "earlier_sync_folder_id, earlier_sms_time, earlier_calls_time, last_sms_modified, last_calls_modified"
     assert database.execute(f"SELECT {columns} FROM app_config ORDER BY id") == [
-        ("x", LAST_SYNC, None, ""),
-        ("x", None, day(1), ""),  # nothing depends on the time of a sync that failed
+        ("x", LAST_SYNC, LAST_SYNC, None, ""),
+        ("x", None, None, day(1), ""),  # nothing depends on the time of a sync that failed
     ]
     result = database.alembic("downgrade", BEFORE)
     assert result.returncode == 0, result.stderr

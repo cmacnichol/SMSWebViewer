@@ -16,6 +16,7 @@ from tests.test_named_senders_upgrade import _run
 from tests.test_upgrade import ONE_COPY_PER_MESSAGE, UPGRADE_AND_DIE, database  # noqa: F401, a fixture
 
 BEFORE = "6c2f9a4d8b01"  # the last version that didn't store senders
+STORES_SENDERS = "3f8d6b2e9c15"  # the first one that does
 BEFORE_GROUPS = "2d7c91e4a6b8"  # the last version that made one number out of the members of a group
 
 MESSAGES = [
@@ -132,6 +133,7 @@ def test_an_interrupted_upgrade_changes_nothing_and_can_start_again(database, la
 def test_the_upgrade_can_be_undone(web_app):  # noqa: F811
     database, ada, _ = web_app(("ada", make_backup(*MESSAGES)))  # noqa: F811
     upload(ada, *MESSAGES)
+    assert database.alembic("downgrade", STORES_SENDERS).returncode == 0  # what comes later isn't tested here
     before, columns = database.contents(), _columns(database)
 
     result = database.alembic("downgrade", BEFORE)

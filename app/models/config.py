@@ -30,10 +30,11 @@ class AppConfig(Base):
     
     # What versions before 2.0 had imported from this folder. The first sync of the folder turns that into rows of
     # DriveFile, and clears it. All files up to last_..._modified count, or none if that is empty. If it is None, those
-    # up to earlier_sync_time count, except for the newest of them, which has to be read once more. None count if there
+    # up to earlier_..._time count, except for the newest of them, which has to be read once more. None count if there
     # was no sync.
     earlier_sync_folder_id: Mapped[str | None] = mapped_column(default=None)
-    earlier_sync_time: Mapped[str | None] = mapped_column(default=None)
+    earlier_sms_time: Mapped[str | None] = mapped_column(default=None)
+    earlier_calls_time: Mapped[str | None] = mapped_column(default=None)
     last_sms_modified: Mapped[str | None] = mapped_column(default=None)
     last_calls_modified: Mapped[str | None] = mapped_column(default=None)
     
