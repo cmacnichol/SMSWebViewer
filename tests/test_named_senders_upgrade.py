@@ -93,7 +93,7 @@ def _keys(database, table="sms"):  # noqa: F811
 
 def _whole_backup():
     """Each sender with each kind of text, as rows of an earlier version, and as the files they were imported from."""
-    rows = {"sms": [], "mms": [], "calls": []}
+    rows = {"sms": [], "mms": [], "calls": [], "mms_parts": []}
     messages, calls = ET.Element("smses"), ET.Element("calls")
     for number, address in enumerate(NAMES + NOT_NAMES):
         for step, body in enumerate(TEXTS):
@@ -107,6 +107,10 @@ def _whole_backup():
             if body is not None:
                 ET.SubElement(parts, "part", ct="text/plain", text=body)
             rows["mms"].append(_row("mms", address, date, body=body))
+            part = {"mms_id": len(rows["mms"]), "seq": 0, "content_type": "image/png", "text": None, "data": b"\x89PNG\r\n\x1a\n"}
+            rows["mms_parts"].append(part)
+            if body is not None:
+                rows["mms_parts"].append(part | {"seq": 1, "content_type": "text/plain", "text": body, "data": None})
 
             ET.SubElement(calls, "call", number=address, date=str(date), type="3", duration=str(step))
             rows["calls"].append(_row("calls", address, date, type=3, duration=step))
@@ -139,10 +143,12 @@ def test_importing_the_same_backup_after_the_upgrade_adds_nothing(start):  # noq
             assert (added.get("sms", 0), added.get("mms", 0), added.get("calls", 0)) == (0, 0, 0)
 
     assert {table: database.contents()[table] for table in rows} == {table: after[table] for table in rows}
-    # Only the messages of named senders changed
-    for table in rows:
-        changed = [old[0] for old, new in zip(before[table], after[table], strict=True) if old != new]
-        assert changed == list(range(1, len(NAMES) * len(TEXTS) + 1))
+    # Only the messages of named senders changed, and those without a real text, see test_contact_cards_upgrade.py
+    named = set(range(1, len(NAMES) * len(TEXTS) + 1))
+    without_text = {number for number, row in enumerate(rows["mms"], start=1) if row["body"] in ("", "null")}
+    for table, expected in {"sms": named, "mms": named | without_text, "calls": named, "mms_parts": set()}.items():
+        changed = {old[0] for old, new in zip(before[table], after[table], strict=True) if old != new}
+        assert changed == expected
 
 
 def test_each_user_keeps_their_own_messages(database):  # noqa: F811

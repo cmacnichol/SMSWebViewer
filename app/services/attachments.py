@@ -36,6 +36,15 @@ DISPLAYABLE = {
     "audio/3gpp2": ".3g2",
 }
 
+# Python doesn't know all of these, or not on every computer
+CARDS_AND_CALENDARS = {
+    "text/vcard": ".vcf",
+    "text/x-vcard": ".vcf",
+    "text/directory": ".vcf",
+    "text/calendar": ".ics",
+    "text/x-vcalendar": ".vcs",
+}
+
 # Other names that phones use for the same types
 ALIASES = {
     "image/jpg": "image/jpeg",
@@ -71,7 +80,7 @@ def display_type(content_type: str | None) -> str | None:
 
 def extension(content_type: str | None) -> str:
     known = _known_type(content_type)
-    return DISPLAYABLE.get(known) or mimetypes.guess_extension(known) or ".bin"
+    return (DISPLAYABLE | CARDS_AND_CALENDARS).get(known) or mimetypes.guess_extension(known) or ".bin"
 
 
 def clean_name(text: str) -> str:

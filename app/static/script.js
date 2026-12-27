@@ -429,7 +429,7 @@ function messageRows(chunk) {
                         el = document.createElement('a');
                         el.href = url;
                         el.download = '';
-                        el.textContent = part.content_type ? `Download attachment (${part.content_type})` : 'Download attachment';
+                        el.textContent = `Download ${part.file_name}` + (part.content_type ? ` (${part.content_type})` : '');
                         el.className = 'd-block mt-1 mb-1';
                     }
                     mediaContainer.appendChild(el);
@@ -612,6 +612,7 @@ function updateSyncStatus(data) {
         if (data.stats.sms !== undefined) parts.push(`${data.stats.sms} SMS`);
         if (data.stats.mms !== undefined) parts.push(`${data.stats.mms} MMS`);
         if (data.stats.calls !== undefined) parts.push(`${data.stats.calls} calls`);
+        if (data.stats.missing_attachments) parts.push(`${data.stats.missing_attachments} missing attachment(s) added`);
         syncStats.textContent = parts.length > 0 ? `(${parts.join(', ')})` : '';
     } else if (data.status === 'running') {
         syncStats.textContent = '';

@@ -246,7 +246,7 @@ async def get_media_attachment(mms_id: int, part_id: int):
             fmt = part.content_type.split("/")[-1]
             return Image(data=part.data, format=fmt)
         else:
-            return f"[Media Attachment: {part.content_type}] Audio or video cannot be viewed natively via MCP Image tool. Text preview: {part.text or 'None'}"
+            return f"[Media Attachment: {part.content_type}] Only pictures can be viewed with this tool."
 
 
 @mcp.tool()

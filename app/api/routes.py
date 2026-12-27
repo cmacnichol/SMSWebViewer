@@ -76,6 +76,7 @@ class MediaPart(BaseModel):
     id: int
     content_type: str  # as written in the backup
     display_type: Optional[str] = None  # the type it is sent with, or None if it is only downloaded
+    file_name: Optional[str] = None  # what it is called when it is downloaded, or None if it is shown
 
 class MessageResponse(BaseModel):
     id: int
@@ -170,12 +171,15 @@ async def list_contacts(
 
 
 def _media_parts(message: MMS) -> list[MediaPart]:
-    return [
-        MediaPart(
-            id=part.id, content_type=part.content_type, display_type=attachments.display_type(part.content_type)
-        )
-        for part in message.parts if part.data
-    ]
+    media_parts = []
+    for part in message.parts:
+        if part.data:
+            display_type = attachments.display_type(part.content_type)
+            name = None if display_type else attachments.download_name(part.name, part.content_type, part.id)
+            media_parts.append(
+                MediaPart(id=part.id, content_type=part.content_type, display_type=display_type, file_name=name)
+            )
+    return media_parts
 
 
 @router.get(
@@ -608,7 +612,10 @@ async def upload_xml(
             else:
                 sms_count, mms_count = await ingest_sms_mms_file(backup, current_user.id, progress)
                 logger.info(f"User {current_user.username} manually uploaded an SMS/MMS XML backup ({sms_count} SMS, {mms_count} MMS).")
-                return {"message": "SMS/MMS ingested successfully", "sms": sms_count, "mms": mms_count}
+                message, attachment_count = "SMS/MMS ingested successfully", added["missing_attachments"]
+                if attachment_count:
+                    message += f". {attachment_count} missing attachment(s) added to messages that were already here."
+                return {"message": message, "sms": sms_count, "mms": mms_count, "missing_attachments": attachment_count}
     except HTTPException:
         raise
     except AlreadyImporting as error:

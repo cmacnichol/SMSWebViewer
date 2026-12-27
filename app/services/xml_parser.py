@@ -116,6 +116,26 @@ def _finished_elements(xml_file: BinaryIO) -> Iterator[ET.Element]:
                 root.clear()  # it would keep every message, although nothing needs them any more
 
 
+# The backup app writes "null" where there is no value, for example as the text of a contact card, which has data instead.
+# Someone can also have written "null" in a picture message. That looks the same, so it counts as no text too.
+NO_VALUE = (None, "", "null")
+
+
+def _part_name(part: ET.Element) -> str | None:
+    names = (_safe_str(part.get(attribute)) for attribute in ("name", "fn", "cl"))
+    return next((name for name in names if name not in NO_VALUE), None)
+
+
+def _part_data(part: ET.Element, number: int) -> bytes | None:
+    if part.get("data") in NO_VALUE:
+        return None
+    try:
+        return base64.b64decode(part.get("data")) or None
+    except Exception:
+        logger.warning(f"Failed to decode base64 data for MMS part {number}")
+        return None
+
+
 def parse_sms_mms_xml(xml_file: BinaryIO) -> Iterator[dict]:
     """Stream-parse an SMS/MMS backup XML file.
 
@@ -147,37 +167,19 @@ def parse_sms_mms_xml(xml_file: BinaryIO) -> Iterator[dict]:
 
             for i, part in enumerate(elem.findall(".//part")):
                 ct = _safe_str(part.get("ct", ""))
-                if ct.startswith("text/"):
-                    text_parts.append(_safe_str(part.get("text", "")))
-                    parts_data.append(
-                        {
-                            "seq": i,
-                            "content_type": ct,
-                            "name": _safe_str(part.get("name") or part.get("fn")),
-                            "text": _safe_str(part.get("text")),
-                            "data": None,
-                        }
-                    )
-                else:
-                    # Binary media — decode base64 data attribute
-                    raw_data = part.get("data")
-                    decoded = None
-                    if raw_data:
-                        try:
-                            decoded = base64.b64decode(raw_data)
-                        except Exception:
-                            logger.warning(
-                                f"Failed to decode base64 data for MMS part {i}"
-                            )
-                    parts_data.append(
-                        {
-                            "seq": i,
-                            "content_type": ct,
-                            "name": _safe_str(part.get("name") or part.get("fn")),
-                            "text": None,
-                            "data": decoded,
-                        }
-                    )
+                text = _safe_str(part.get("text")) if ct.startswith("text/") else None
+                has_text = text not in NO_VALUE
+                if has_text:
+                    text_parts.append(text)
+                parts_data.append(
+                    {
+                        "seq": i,
+                        "content_type": ct,
+                        "name": _part_name(part),
+                        "text": text,  # as in the backup, because the hashes of earlier versions contain it
+                        "data": None if has_text else _part_data(part, i),
+                    }
+                )
 
             yield {
                 "address": address,
