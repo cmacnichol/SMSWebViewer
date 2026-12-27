@@ -17,10 +17,12 @@ class AppConfig(Base):
     # Relationships
     user: Mapped["User"] = relationship(back_populates="configs")
     
-    # OAuth Tokens
+    # OAuth Tokens. Both are encrypted, see app/core/encryption.py
     gdrive_refresh_token: Mapped[str | None] = mapped_column(default=None)
     gdrive_access_token: Mapped[str | None] = mapped_column(default=None)
     gdrive_token_expiry: Mapped[float | None] = mapped_column(default=None)
+    # Different each time the user connects. Not known for connections made with version 1.3.4 or earlier
+    gdrive_connection_id: Mapped[str | None] = mapped_column(default=None)
     
     # Sync Configuration
     gdrive_sync_folder_id: Mapped[str | None] = mapped_column(default=None)
