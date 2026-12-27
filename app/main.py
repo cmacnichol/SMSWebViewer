@@ -8,7 +8,8 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -17,14 +18,16 @@ from app.api.routes import router as main_router
 from app.api.auth import router as gdrive_auth_router
 from app.api.user_auth import router as user_auth_router
 from app.api.gdrive import router as gdrive_router
-from app.core.config import get_settings, require_private_signing_key
+from app.core.config import check_login_settings, get_settings, require_private_signing_key
 from app.core.database import init_db
 from app.core.mcp_server import mcp
+from app.core.no_login import NoLoginGuard
 from app.core.request_limits import RequestSizeLimit
 
 logger = logging.getLogger(__name__)
 
-# Checked here because only the web app signs and verifies logins. The worker doesn't need the key.
+# Checked here because only the web app signs and verifies logins. The worker doesn't need these settings.
+check_login_settings(get_settings())
 require_private_signing_key(get_settings())
 
 
@@ -43,7 +46,14 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("Google OAuth credentials found.")
 
-    await init_db()
+    if settings.AUTH_MODE == "NONE":
+        logger.warning("=" * 60)
+        logger.warning("Login is turned off (AUTH_MODE=NONE).")
+        logger.warning("Anyone who can reach this app can read and change everything in it.")
+        logger.warning(f"It only answers at these addresses (TRUSTED_HOSTS): {settings.TRUSTED_HOSTS}")
+        logger.warning("=" * 60)
+
+    await init_db(web_app=True)
     yield
     logger.info("SMS Web Viewer shut down.")
 
@@ -53,9 +63,11 @@ app = FastAPI(
     description="SMS Backup & Restore viewer with Google Drive integration",
     version="2.0.0",
     lifespan=lifespan,
+    openapi_url=None,  # FastAPI's own pages about the API don't ask for a login. See below for ours
 )
 
 app.add_middleware(RequestSizeLimit)
+app.add_middleware(NoLoginGuard)
 app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
 
 # API routes
@@ -73,7 +85,7 @@ from mcp.server.sse import SseServerTransport
 
 from app.core.database import async_session_maker
 from app.core.mcp_server import mcp_is_global, mcp_user_id
-from app.core.security import check_api_token
+from app.core.security import check_api_token, get_current_user
 
 # How long a connection that only listens can outlast its token. Messages are refused at once.
 MCP_RECHECK_SECONDS = 5
@@ -174,6 +186,21 @@ async def root():
     """Redirect root to the frontend."""
     # Browsers may still have the page of version 1.3.4 or earlier under the address without a version
     return RedirectResponse(url=f"/static/index.html?v={app.version}")
+
+
+@app.get("/openapi.json", include_in_schema=False, dependencies=[Depends(get_current_user)])
+async def api_description():
+    return app.openapi()
+
+
+@app.get("/docs", include_in_schema=False, dependencies=[Depends(get_current_user)])
+async def api_docs():
+    return get_swagger_ui_html(openapi_url="/openapi.json", title=f"{app.title} - Swagger UI")
+
+
+@app.get("/redoc", include_in_schema=False, dependencies=[Depends(get_current_user)])
+async def api_reference():
+    return get_redoc_html(openapi_url="/openapi.json", title=f"{app.title} - ReDoc")
 
 
 @app.get("/health")

@@ -233,17 +233,20 @@ def test_nothing_private_is_logged_at_any_level(start, google, notification_serv
         GCP_CLIENT_ID="made-up-client",
         GCP_CLIENT_SECRET="private-client-secret",
         ALLOW_PRIVATE_NOTIFICATION_ADDRESSES="true",
+        ADMIN_PASSWORD="",
     )
     url = processes.web_app()
+    # This one has to be in the log, but only once
+    (first_password,) = re.findall(r"\[CRITICAL\] .* shown only once: (\S+)", processes.log)
     with httpx.Client(base_url=url, timeout=60) as client:
         # Logins and passwords
         assert log_in(client, "admin", "private-wrong-password").status_code == 400
-        checked(log_in(client, "admin", "admin"))
-        checked(client.post("/api/user/create", json={"username": "robin", "password": "private-password"}))
-        assert client.post("/api/user/create", json={"username": "ben", "password": ["private-"]}).status_code == 422
-        passwords = {"current_password": "admin", "new_password": "private-new-password"}
+        checked(log_in(client, "admin", first_password))
+        passwords = {"current_password": first_password, "new_password": "private-new-password"}
         checked(client.put("/api/user/password", json=passwords))
         assert client.put("/api/user/password", json=passwords).status_code == 400
+        checked(client.post("/api/user/create", json={"username": "robin", "password": "private-password"}))
+        assert client.post("/api/user/create", json={"username": "ben", "password": ["private-"]}).status_code == 422
 
         # Imports, one that can't be read and one that can't be saved
         message = {"address": "+14155550123", "type": "1", "contact_name": "private-name"}
@@ -284,6 +287,7 @@ def test_nothing_private_is_logged_at_any_level(start, google, notification_serv
     log = processes.log
     private = {"private-", too_large, token, cookie, os.environ["SECRET_KEY"], *google.logins, *google.access_tokens}
     assert not [line for line in (log + processes.output).splitlines() if any(text in line for text in private)]
+    assert (log + processes.output).count(first_password) == 1
 
     # Whoever looks for the cause of a problem still finds it
     assert "ParseError: unclosed token: line 1, column 7" in log

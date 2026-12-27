@@ -10,13 +10,17 @@ from sqlalchemy import delete, select
 
 from authlib.integrations.starlette_client import OAuth
 
-from app.core.config import get_settings
+from app.core.config import MIN_PASSWORD_LENGTH, get_settings
 from app.core.database import get_session
 from app.core.security import (
+    as_utc,
     create_access_token,
+    is_expired,
     verify_password,
     get_current_user,
-    get_password_hash
+    get_password_hash,
+    get_user_choosing_password,
+    must_change_password,
 )
 from pydantic import BaseModel, Field
 from app.models.user import User
@@ -46,17 +50,17 @@ if settings.AUTH_MODE.upper() == "OIDC" and settings.OIDC_ISSUER_URL:
 
 class CreateUserRequest(BaseModel):
     username: str
-    password: str = Field(min_length=8)
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH)
     role: str = Field(default="user")
 
 class ChangePasswordRequest(BaseModel):
     current_password: str
-    new_password: str = Field(min_length=8)
+    new_password: str = Field(min_length=MIN_PASSWORD_LENGTH)
 
 class CreateTokenRequest(BaseModel):
     description: str = "Generated API Token"
     is_global: bool = False
-    expires_in_days: Optional[int] = Field(default=None, ge=1, le=3650, description="Token lifetime in days. Omit for non-expiring tokens.")
+    expires_in_days: Optional[int] = Field(default=90, ge=1, le=3650, description="Token lifetime in days. Use null for a token that never expires.")
 
 
 @router.post("/login")
@@ -154,13 +158,14 @@ async def logout(response: Response):
 
 
 @router.get("/me")
-async def get_me(current_user: User = Depends(get_current_user)):
+async def get_me(current_user: User = Depends(get_user_choosing_password)):
     """Get current logged in user details."""
     return {
         "id": current_user.id,
         "username": current_user.username,
         "role": current_user.role,
         "auth_mode": settings.AUTH_MODE.upper(),
+        "must_change_password": must_change_password(current_user),
         "max_upload_gb": settings.MAX_UPLOAD_GB
     }
 
@@ -168,14 +173,17 @@ async def get_me(current_user: User = Depends(get_current_user)):
 @router.put("/password")
 async def change_password(
     req: ChangePasswordRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_user_choosing_password),
     db: AsyncSession = Depends(get_session)
 ):
     """Change password for the current user."""
     if not current_user.password_hash or not verify_password(req.current_password, current_user.password_hash):
         raise HTTPException(status_code=400, detail="Incorrect current password")
+    if verify_password(req.new_password, current_user.password_hash):
+        raise HTTPException(status_code=400, detail="The new password must be different from the current one")
         
     current_user.password_hash = get_password_hash(req.new_password)
+    current_user.must_change_password = False
     db.add(current_user)
     await db.commit()
     return {"message": "Password updated successfully"}
@@ -261,7 +269,17 @@ async def list_tokens(current_user: User = Depends(get_current_user), db: AsyncS
     """List API tokens for the current user."""
     stmt = select(ApiToken).where(ApiToken.user_id == current_user.id)
     tokens = (await db.execute(stmt)).scalars().all()
-    return [{"id": t.id, "created_at": t.created_at, "is_global": t.is_global, "description": t.description} for t in tokens]
+    return [
+        {
+            "id": t.id,
+            "created_at": as_utc(t.created_at),
+            "expires_at": as_utc(t.expires_at),
+            "expired": is_expired(t),
+            "is_global": t.is_global,
+            "description": t.description,
+        }
+        for t in tokens
+    ]
 
 
 @router.post("/tokens")

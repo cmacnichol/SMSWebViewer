@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import asyncpg
+import bcrypt
 import pytest
 import sqlalchemy as sa
 from alembic.config import Config
@@ -22,13 +23,14 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
-from app.models import AppConfig, Base
+from app.models import AppConfig, Base, User
 from tests.conftest import POSTGRES_SERVER, REPO, SANDBOX
 from tests.support import ADA, BEN, CLEO
 
 BASELINE = "a85115d10dba"
 ADDS_EXPIRES_AT = "b3f29a1c8e7d"
 ADDS_NOTIFICATIONS = "c4f30b2d9f8e"
+DEFAULT_PASSWORD = bcrypt.hashpw(b"admin", bcrypt.gensalt(4)).decode()  # what those versions gave the admin
 
 # (the version that created the database, the revision recorded in it, columns added since)
 NOT_MARKED, MARKED_WITH_NOTHING = None, ""
@@ -239,7 +241,7 @@ def fill(database, tables, version):
     to_ada = {**owner, "address": ADA, "normalized_address": ADA, "contact_name": "Ada", "date_ms": 1700000000000}
     rows = {
         "users": [
-            {"id": "admin", "username": "admin", "password_hash": "made-up-hash", "role": "admin"},
+            {"id": "admin", "username": "admin", "password_hash": DEFAULT_PASSWORD, "role": "admin"},
             {"id": "robin", "username": "robin", "password_hash": "made-up-hash", "role": "user"},
         ],
         "api_tokens": [
@@ -350,6 +352,12 @@ def test_an_old_database_is_fully_upgraded_and_keeps_its_data(started, name):
             settings = session.scalars(sa.select(AppConfig)).one()
             assert settings.notification_urls is None
             assert (settings.notify_on_success, settings.notify_on_failure) == (False, True)
+            # Version 1.0 had no accounts, so its new admin gets a password when the web app needs one
+            (admin,) = session.scalars(sa.select(User).where(User.role == "admin"))
+            assert (admin.password_hash, admin.must_change_password) == (
+                (DEFAULT_PASSWORD, True) if name.startswith(("version 1.1", "baseline")) else (None, False)
+            )
+            assert session.scalars(sa.select(User.id).where(User.must_change_password, User.role == "user")).all() == []
         for table in ("sms", "mms", "calls", "app_config"):
             without_owner = f"SELECT count(*) FROM {table} WHERE user_id IS NULL OR user_id NOT IN (SELECT id FROM users)"
             assert connection.scalar(sa.text(without_owner)) == 0

@@ -19,7 +19,15 @@ import pytest
 
 from app.services.pipeline import INTERRUPTED
 from tests.conftest import POSTGRES_SERVER, REPO, SANDBOX, _temporary_postgres_database
-from tests.support import GoogleStandIn, checked, connect_drive, get_json, import_backup, log_in
+from tests.support import (
+    GoogleStandIn,
+    checked,
+    connect_drive,
+    get_json,
+    import_backup,
+    log_in,
+    log_in_as_first_admin,
+)
 
 RUNNING, SUCCESS, CUT_SHORT = ("running", ""), ("success", ""), ("error", INTERRUPTED)
 
@@ -43,7 +51,7 @@ class Copy:
         """Wait until the web app has started, and log in."""
         port = int(self._process.stdout.readline())
         self.client = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30)
-        checked(log_in(self.client, "admin", "admin"))
+        log_in_as_first_admin(self.client)
         return self
 
     def worker(self):

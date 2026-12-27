@@ -1,6 +1,6 @@
 import uuid
 from typing import Optional, List
-from sqlalchemy import String
+from sqlalchemy import Boolean, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base
 
@@ -12,6 +12,8 @@ class User(Base):
     password_hash: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     oidc_sub: Mapped[Optional[str]] = mapped_column(String, unique=True, nullable=True, index=True)
     role: Mapped[str] = mapped_column(String, default="user")  # 'user' or 'admin'
+    # Whether the password is only for the first login, or the old default. See refuse_until_password_changed()
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
     # Relationships
     tokens: Mapped[List["ApiToken"]] = relationship(back_populates="user", cascade="all, delete-orphan")

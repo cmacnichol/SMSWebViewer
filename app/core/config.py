@@ -1,8 +1,14 @@
 """Application configuration using Pydantic Settings."""
 
-from pydantic import Field
+import re
+
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SecretsSettingsSource, SettingsConfigDict
 
+AUTH_MODES = ("BASIC", "OIDC", "NONE")
+DEFAULT_TRUSTED_HOSTS = "localhost,127.0.0.1,[::1]"
+QUOTES_AND_SPACES = "\"' \t\r\n"  # `docker run --env-file` keeps the quotes around a value in the file
+MIN_PASSWORD_LENGTH = 8
 MIN_SECRET_KEY_LENGTH = 32
 
 # Every SECRET_KEY this public repo has ever contained. Add any new example here.
@@ -60,9 +66,11 @@ class Settings(BaseSettings):
     MAX_UPLOAD_GB: float = Field(default=4, gt=0, allow_inf_nan=False)
 
     # Authentication
-    AUTH_MODE: str = "NONE"  # NONE, BASIC, OIDC
+    AUTH_MODE: str = "BASIC"  # one of AUTH_MODES
     SECRET_KEY: str = ""  # signs logins, see require_private_signing_key()
-    
+    ADMIN_PASSWORD: str = ""  # the first admin's first password, see give_admin_a_password()
+    TRUSTED_HOSTS: str = DEFAULT_TRUSTED_HOSTS  # only used without login, see no_login.py
+
     # OIDC Configuration
     OIDC_CLIENT_ID: str = ""
     OIDC_CLIENT_SECRET: str = ""
@@ -82,6 +90,23 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    # Compose files pass on an empty value for a setting that nobody chose
+
+    @field_validator("AUTH_MODE")
+    @classmethod
+    def _tidy_auth_mode(cls, value: str) -> str:
+        return value.strip(QUOTES_AND_SPACES).upper() or "BASIC"
+
+    @field_validator("ADMIN_PASSWORD")
+    @classmethod
+    def _remove_quotes_around_password(cls, value: str) -> str:
+        return re.sub(r"""^(["'])(.*)\1$""", r"\2", value)
+
+    @field_validator("TRUSTED_HOSTS")
+    @classmethod
+    def _tidy_trusted_hosts(cls, value: str) -> str:
+        return value.strip(QUOTES_AND_SPACES) or DEFAULT_TRUSTED_HOSTS
+
     @classmethod
     def settings_customise_sources(
         cls, settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings
@@ -92,13 +117,26 @@ class Settings(BaseSettings):
         return init_settings, secret_files, env_settings, dotenv_settings
 
 
+def check_login_settings(settings: Settings) -> None:
+    """Stop the app if it can't tell how people log in, or if the first password would be too short."""
+    if settings.AUTH_MODE not in AUTH_MODES:
+        raise SystemExit(
+            f"The app did not start, because AUTH_MODE is {settings.AUTH_MODE}. It must be BASIC (log in with a "
+            "password), OIDC (log in with an OpenID Connect service) or NONE (no login)."
+        )
+    if settings.AUTH_MODE == "BASIC" and 0 < len(settings.ADMIN_PASSWORD) < MIN_PASSWORD_LENGTH:
+        raise SystemExit(
+            f"The app did not start, because ADMIN_PASSWORD is shorter than {MIN_PASSWORD_LENGTH} characters. "
+            "Choose a longer one, or leave it out to get a random password in the log."
+        )
+
+
 def require_private_signing_key(settings: Settings) -> None:
     """Stop the app if login is on and SECRET_KEY could be known to, or guessed by, someone else."""
-    if settings.AUTH_MODE.upper() == "NONE":
+    if settings.AUTH_MODE == "NONE":
         return
 
-    # `docker run --env-file` keeps the quotes around a value in the file
-    key = settings.SECRET_KEY.strip("\"' \t\r\n")
+    key = settings.SECRET_KEY.strip(QUOTES_AND_SPACES)
     if not key:
         problem = "is not set"
     elif key in PUBLISHED_SECRET_KEYS:
@@ -118,6 +156,9 @@ Anyone who knows or guesses this key can log in as any user, so it must be priva
 2. Give it to the web app as the SECRET_KEY environment variable (with Docker Compose, usually a line
    in the .env file) or as a Docker secret named secret_key. If there are both, the secret is used.
 3. Start the app again, and keep this key. Changing it later logs everyone out.
+
+Login is on unless you turn it off. If only you use the app, on the computer it runs on, you can do without:
+set AUTH_MODE=NONE and publish the port as 127.0.0.1:8000:8000, so that no other computer can reach it.
 """)
 
 

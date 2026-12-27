@@ -33,6 +33,7 @@ let jump = null; // a promise that ends when the page has scrolled to that searc
 let renderedCount = 0;
 const CHUNK_SIZE = 50;
 let maxUploadGB = null; // set by the server
+let mustChangePassword = false; // see requireNewPassword
 
 // DOM Elements
 const contactList = document.getElementById('contact-list');
@@ -1283,15 +1284,19 @@ async function loadTokens() {
             }
             list.innerHTML = '';
             tokens.forEach(t => {
-                const date = new Date(t.created_at).toLocaleString();
+                const expiry = t.expires_at
+                    ? `${t.expired ? 'Expired' : 'Expires'}: ${new Date(t.expires_at).toLocaleString()}` : 'Never expires';
                 const revokeBtn = make('button', { className: 'btn btn-sm btn-outline-danger' }, 'Revoke');
+                revokeBtn.setAttribute('aria-label', `Revoke ${t.description || t.id}`);
                 revokeBtn.addEventListener('click', () => revokeToken(t.id));
                 list.appendChild(make('li', { className: 'list-group-item d-flex justify-content-between align-items-center' },
                     make('div', {},
                         make('strong', {}, `Token ID: ${t.id}`), ' ',
                         t.is_global ? make('span', { className: 'badge bg-danger ms-2' }, 'Global') : null,
+                        t.expired ? make('span', { className: 'badge bg-secondary ms-2' }, 'Expired') : null,
                         t.description ? make('div', { className: 'small text-muted mb-1' }, t.description) : null,
-                        make('div', { className: 'small text-muted' }, `Created: ${date}`)),
+                        make('div', { className: 'small text-muted' }, `Created: ${new Date(t.created_at).toLocaleString()}`),
+                        make('div', { className: 'small text-muted' }, expiry)),
                     revokeBtn));
             });
         }
@@ -1306,6 +1311,8 @@ async function revokeToken(id) {
         const res = await fetch(`${API_BASE}/user/tokens/${id}`, { method: 'DELETE' });
         if (res.ok) {
             loadTokens();
+            // The button that was clicked is gone, and Escape only works while something in the dialog has the focus
+            tokensModalEl.focus();
         } else {
             alert('Failed to revoke token');
         }
@@ -1330,23 +1337,24 @@ async function readApiError(res) {
     return `The server could not complete the request (status ${res.status}).`;
 }
 
-document.getElementById('btn-generate-token')?.addEventListener('click', async (e) => {
-    const btn = e.currentTarget;
+document.getElementById('token-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('btn-generate-token');
     const isGlobal = document.getElementById('global-token-check')?.checked || false;
     const desc = document.getElementById('token-description-input')?.value.trim() || 'Generated API Token';
+    const days = Number(document.getElementById('token-lifetime-select').value) || null; // null means it never expires
     btn.disabled = true;
     try {
         const res = await fetch(`${API_BASE}/user/tokens`, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ description: desc, is_global: isGlobal })
+            body: JSON.stringify({ description: desc, is_global: isGlobal, expires_in_days: days })
         });
         if (res.ok) {
             const data = await res.json();
             document.getElementById('new-token-value').textContent = data.token;
             document.getElementById('new-token-alert').classList.remove('d-none');
-            const descInput = document.getElementById('token-description-input');
-            if (descInput) descInput.value = '';
+            e.target.reset(); // back to 90 days and not global
             document.getElementById('btn-copy-token').focus();
             loadTokens();
         } else {
@@ -1406,6 +1414,7 @@ document.getElementById('btn-copy-token')?.addEventListener('click', async () =>
         const meRes = await originalFetch(`${API_BASE}/user/me`);
         if (meRes.ok) {
             const me = await meRes.json();
+            if (me.must_change_password) return requireNewPassword();
             document.getElementById('user-menu').style.display = 'block';
             document.getElementById('btn-show-login').style.display = 'none';
             document.getElementById('user-name-display').textContent = me.username;
@@ -1422,6 +1431,7 @@ document.getElementById('btn-copy-token')?.addEventListener('click', async () =>
             }
             if (me.auth_mode === 'NONE') {
                 document.getElementById('btn-logout').style.display = 'none';
+                document.querySelector('[data-bs-target="#passwordModal"]').style.display = 'none';
             }
         } else {
             document.getElementById('user-menu').style.display = 'none';
@@ -1440,6 +1450,15 @@ document.getElementById('btn-copy-token')?.addEventListener('click', async () =>
 })();
 
 // ---- User Management & Password Change ----
+// The server refuses everything else until this account has a new password, so the dialog can't be closed
+function requireNewPassword() {
+    mustChangePassword = true;
+    const dialog = document.getElementById('passwordModal');
+    document.getElementById('password-required').classList.remove('d-none');
+    dialog.querySelector('.btn-close').classList.add('d-none');
+    new bootstrap.Modal(dialog, { backdrop: 'static', keyboard: false }).show();
+}
+
 document.getElementById('password-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = e.target.querySelector('button[type="submit"]');
@@ -1468,6 +1487,7 @@ document.getElementById('password-form')?.addEventListener('submit', async (e) =
             succEl.textContent = 'Password updated successfully!';
             succEl.classList.remove('d-none');
             e.target.reset();
+            if (mustChangePassword) window.location.reload();
         } else {
             errEl.textContent = data.detail || 'Failed to update password';
             errEl.classList.remove('d-none');

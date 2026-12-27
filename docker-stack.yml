@@ -27,7 +27,11 @@ services:
       # Optional: Config folder if needed, but secrets are preferred
       - config-data:/config
     environment:
-      - AUTH_MODE=${AUTH_MODE:-NONE}
+      - AUTH_MODE=${AUTH_MODE:-BASIC}
+      # Optional. To keep the password out of the service's settings, create a secret named admin_password
+      # instead, and add it to the secrets of this service and to those at the end of this file.
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      - TRUSTED_HOSTS=${TRUSTED_HOSTS:-}
       - APP_HOST=0.0.0.0
       - APP_PORT=8000
       - MAX_UPLOAD_GB=${MAX_UPLOAD_GB:-4}

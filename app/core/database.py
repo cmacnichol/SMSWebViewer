@@ -113,10 +113,13 @@ async def _prepare_database() -> None:
         await run_multi_tenant_migration(conn)
 
 
-async def init_db() -> None:
+async def init_db(web_app: bool = False) -> None:
     """Prepare the database, waiting if another process is already doing so."""
     async with startup_lock(engine):
         await _prepare_database()
+        if web_app and _settings.AUTH_MODE == "BASIC":
+            from app.core.db_migration import give_admin_a_password
+            await give_admin_a_password(engine)
 
 
 async def get_session() -> AsyncGenerator[AsyncSession, None]:
