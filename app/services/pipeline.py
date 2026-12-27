@@ -27,7 +27,7 @@ from app.services.gdrive import (
     remove_old_downloads,
 )
 from app.services.groups import names_in_backup
-from app.services.normalization import compute_hash, is_group, normalize_phone
+from app.services.normalization import compute_hash, is_group, normalize_caller, normalize_phone
 from app.services.notifier import notify_in_background, split_addresses
 from app.services.xml_parser import parse_calls_xml, parse_sms_mms_xml
 
@@ -355,7 +355,7 @@ def _possible_hashes(message: dict, parts: list[dict]) -> list[str]:
 def _read_calls(xml_file: BinaryIO, user_id: str) -> Iterator[dict]:
     country = get_settings().DEFAULT_COUNTRY_CODE
     for r in parse_calls_xml(xml_file):
-        norm = normalize_phone(r["number"], country)
+        norm = normalize_caller(r["number"], country)
         h = compute_hash(r["date_ms"], norm, r["type"], r["duration"])
         yield {**r, "normalized_number": norm, "hash": h, "user_id": user_id}
 

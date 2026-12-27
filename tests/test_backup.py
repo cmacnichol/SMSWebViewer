@@ -44,7 +44,7 @@ def test_contacts_show_name_message_count_and_latest_activity(admin):
     ada = contacts[ADA]  # her number is written two ways in the backup
     assert (ada["display_name"], ada["message_count"]) == ("Ada Example", 6)
     assert ada["last_message_date"] == 1710763260000
-    latest = [contact["last_message_date"] for contact in contacts.values()]
+    latest = [contact["last_message_date"] or contact["last_call_date"] for contact in contacts.values()]
     assert latest == sorted(latest, reverse=True)
 
 

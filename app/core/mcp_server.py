@@ -5,10 +5,11 @@ import logging
 import os
 import contextvars
 import functools
+from collections import Counter
 from datetime import datetime
 
 from mcp.server.mcpserver import Image, MCPServer
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 from starlette.requests import Request
 
@@ -17,7 +18,9 @@ from app.core.security import check_api_token
 from app.models.call import Call
 from app.models.mms import MMS, MMSPart
 from app.models.sms import SMS
-from app.services.groups import find_groups, group_name, in_group, members_of
+from app.services.call_status import CALL_STATUSES, UNKNOWN, call_status
+from app.services.contacts import find_contacts, last_active
+from app.services.groups import group_name, members_of
 from app.services.message_status import message_status
 
 logger = logging.getLogger(__name__)
@@ -72,54 +75,34 @@ async def _with_members(session, normalized_number: str, messages: list[dict]) -
     return [{"type": "group", **members}, *messages] if members and messages else messages
 
 
+def _local_time(date_ms: int | None) -> str | None:
+    return datetime.fromtimestamp(date_ms / 1000).strftime("%Y-%m-%d %H:%M:%S") if date_ms else None
+
+
 @mcp.tool()
 async def query_contacts(search: str) -> list[dict]:
-    """Look up contacts by name or normalized phone number. Search string must be 1-200 characters.
+    """Look up contacts by name or phone number. Search string must be 1-200 characters.
     Some senders have a name or an email address instead of a number. In every other tool, use a contact's
     normalized_address as the normalized_number, exactly as it is here.
     Group conversations are contacts too, and are found by the name or number of any member. They have a list of members.
+    Someone with a message_count of 0 only has calls, which get_call_stats summarizes.
     """
     if not search or len(search) > 200:
         return [{"error": "Search string must be between 1 and 200 characters."}]
     async with async_session_maker() as session:
-        pattern = f"%{search}%"
-        stmt = (
-            select(
-                SMS.normalized_address,
-                SMS.contact_name,
-                func.count(SMS.id).label("message_count"),
-            )
-            .where(
-                or_(
-                    SMS.contact_name.ilike(pattern),
-                    SMS.normalized_address.ilike(pattern),
-                    SMS.address.ilike(pattern),
-                ),
-                ~in_group(SMS.normalized_address),
-            )
-        )
-        stmt = apply_tenant_filter(stmt, SMS)
-        stmt = stmt.group_by(SMS.normalized_address, SMS.contact_name).limit(50)
-        
-        result = await session.execute(stmt)
-        contacts = [
-            {
-                "normalized_address": r.normalized_address,
-                "contact_name": r.contact_name,
-                "message_count": r.message_count,
-            }
-            for r in result.all()
-        ]
-        groups = await find_groups(session, apply_tenant_filter, search)
-        return contacts + [
-            {
-                "normalized_address": group["normalized_address"],
-                "contact_name": group_name(group["members"]),
-                "message_count": group["message_count"],
-                "members": group["members"],
-            }
-            for group in groups[:50]
-        ]
+        contacts = await find_contacts(session, apply_tenant_filter, search)
+    people = [contact for contact in contacts if not contact["is_group"]]
+    groups = [contact for contact in contacts if contact["is_group"]]
+    return [
+        {
+            "normalized_address": contact["normalized_address"],
+            "contact_name": contact["display_name"],
+            "message_count": contact["message_count"],
+            "call_count": contact["call_count"],
+            **({"members": contact["members"]} if contact["is_group"] else {}),
+        }
+        for contact in people[:50] + groups[:50]
+    ]
 
 
 @mcp.tool()
@@ -282,25 +265,24 @@ async def get_media_attachment(mms_id: int, part_id: int):
 
 @mcp.tool()
 async def get_call_stats(normalized_number: str) -> dict:
-    """Summarize call history (duration, missed vs. answered) for a specific number."""
+    """Summarize call history (durations, and how many calls of each type) for a specific number.
+    Answered elsewhere means on another device with the same number. The type of unknown calls isn't known.
+    """
     async with async_session_maker() as session:
         stmt = select(Call).where(Call.normalized_number == normalized_number)
         stmt = apply_tenant_filter(stmt, Call)
         results = (await session.execute(stmt)).scalars().all()
 
         total = len(results)
-        incoming = sum(1 for c in results if c.type == 1)
-        outgoing = sum(1 for c in results if c.type == 2)
-        missed = sum(1 for c in results if c.type == 3)
+        statuses = Counter(call_status(c.type) for c in results)
         total_duration = sum(c.duration for c in results)
         avg_duration = total_duration / total if total > 0 else 0
 
         return {
             "normalized_number": normalized_number,
             "total_calls": total,
-            "incoming": incoming,
-            "outgoing": outgoing,
-            "missed": missed,
+            # The same words as on the page, such as "answered_elsewhere"
+            **{status.lower().replace(" ", "_"): statuses[status] for status in (*CALL_STATUSES.values(), UNKNOWN)},
             "total_duration_seconds": total_duration,
             "average_duration_seconds": round(avg_duration, 1),
             **await _members(session, normalized_number),
@@ -308,44 +290,26 @@ async def get_call_stats(normalized_number: str) -> dict:
 
 @mcp.tool()
 async def get_recent_active_contacts(limit: int = 10) -> list[dict]:
-    """Return the most recently active contacts/conversations. Group conversations have a list of members."""
+    """Return the contacts with the most recent messages. Group conversations have a list of members.
+    Someone with a message_count of 0 only has calls, and last_active is their last call. For everyone else it is their
+    last message, and last_call_date can be later.
+    """
     async with async_session_maker() as session:
-        stmt = (
-            select(
-                SMS.normalized_address,
-                SMS.contact_name,
-                func.max(SMS.date_ms).label("last_active")
-            )
-            .where(~in_group(SMS.normalized_address))
-        )
-        stmt = apply_tenant_filter(stmt, SMS)
-        stmt = (
-            stmt.group_by(SMS.normalized_address, SMS.contact_name)
-            .order_by(func.max(SMS.date_ms).desc())
-            .limit(limit)
-        )
-        results = (await session.execute(stmt)).all()
-        contacts = [
-            {
-                "normalized_address": r.normalized_address,
-                "contact_name": r.contact_name,
-                "last_active_ms": r.last_active,
-                "last_active_date": datetime.fromtimestamp(r.last_active / 1000).strftime("%Y-%m-%d %H:%M:%S") if r.last_active else None
-            }
-            for r in results
-        ]
-        for group in (await find_groups(session, apply_tenant_filter))[:limit]:
-            last_active = group["last_message_date"]
-            contacts.append(
-                {
-                    "normalized_address": group["normalized_address"],
-                    "contact_name": group_name(group["members"]),
-                    "last_active_ms": last_active,
-                    "last_active_date": datetime.fromtimestamp(last_active / 1000).strftime("%Y-%m-%d %H:%M:%S") if last_active else None,
-                    "members": group["members"],
-                }
-            )
-        return sorted(contacts, key=lambda contact: contact["last_active_ms"], reverse=True)[:limit]
+        contacts = await find_contacts(session, apply_tenant_filter)
+    return [
+        {
+            "normalized_address": contact["normalized_address"],
+            "contact_name": contact["display_name"],
+            "last_active_ms": last_active(contact),
+            "last_active_date": _local_time(last_active(contact)),
+            "message_count": contact["message_count"],
+            "call_count": contact["call_count"],
+            "last_call_date": _local_time(contact["last_call_date"]),
+            **({"members": contact["members"]} if contact["is_group"] else {}),
+        }
+        for contact in contacts[:limit]
+    ]
+
 
 @mcp.tool()
 async def get_messages_by_date_range(

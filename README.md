@@ -103,6 +103,7 @@ Your first password is in the log, which `docker-compose logs smsviewer` shows. 
 - **Fast, Deduplicated Ingestion** - Uses a normalized SQLite database to deduplicate messages and calls based on content hashes. Works seamlessly with multi-GB backups.
 - **Global Full-Text Search** - Instantly search for keywords across all your contacts and conversations simultaneously. Clicking any search result instantly jumps you directly to its original context in the chat thread.
 - **Group Conversations** - Each group is one conversation that lists its members by name or number. Searching the contacts for someone also finds the groups they are in. "Unknown Only" shows the groups in which nobody's name is known, and "Named Only" the others.
+- **Call History** - The Calls tab of each contact says what happened with every call, for example whether you missed or rejected it. Numbers that only have calls are in the contact list too.
 - **Manual XML Imports** - Easily upload XML files directly from the web interface if you don't want to use Google Drive sync.
 - **Photos, Videos, and Audio** - Common types show right inside the conversation. Any other attachment, such as a contact card or a calendar item, downloads as a file and never opens as a page in the app, because a backup can contain files that other people sent you.
 - **Export Capabilities** - [Export conversations](#exports) to CSV, JSON, or beautifully formatted PDFs.
@@ -403,7 +404,9 @@ When running SMS Web Viewer in a production environment (like Docker Swarm), the
 5. Choose your Background Sync Schedule (e.g., Every hour, Daily at 2AM).
 6. Click **Save Settings** and then click **Sync Now** to run your first ingestion!
 
-Senders that have a name or an email address instead of a number, such as `GOOGLE`, each have their own conversation under exactly that name, so `GOOGLE` and `Google` are two. Messages without a number or a name are together in one conversation called "No number".
+Senders that have a name or an email address instead of a number, such as `GOOGLE`, each have their own conversation under exactly that name, so `GOOGLE` and `Google` are two. Messages without a number or a name are together in one conversation called "No number", and so are calls from hidden numbers.
+
+The contact list starts with the latest message. Next to each contact is the number of messages. Someone with only calls has the number of calls there, and is listed by the date of the last one.
 
 Versions before 2.0 didn't store contact cards, calendar items and other text files that came with a picture message. To add them to messages you already have, import the backup again. The next Google Drive sync does that by itself, even if the backup hasn't changed. If you upload your backups, upload them once more. No message is stored twice, and the page says how many missing attachments were added.
 
@@ -415,7 +418,7 @@ If the app or the worker is restarted or updated during a sync, the page says th
 
 ## Exports
 
-The **Export** menu above a conversation saves the whole conversation.
+The **Export** menu above a conversation saves the whole conversation, without the calls.
 
 **CSV** is for spreadsheets. In every region, a double-click opens it in Excel with one value in each cell. That takes a special format: although its name ends in `.csv`, the file has tabs between the values, and its text is UTF-16 with a byte order mark. This Python script reads it:
 ```python
@@ -587,14 +590,14 @@ To connect LM Studio to your SMS Web Viewer's MCP server over the local network 
 
 Available Tools:
 - `query_contacts`: Look up contacts by name, phone number or email address. Also finds the groups that someone is in.
-- `get_recent_active_contacts`: List the contacts with the most recent messages.
+- `get_recent_active_contacts`: List the contacts with the most recent messages, or calls if they have no messages.
 - `search_messages`: Perform a full-text search across all messages.
 - `get_conversation_context`: Retrieve recent messages with a specific number.
 - `get_messages_by_date_range`: Retrieve the messages with a specific number between two dates.
 - `get_conversation_text`: Retrieve raw chat logs specifically formatted for LLM summarization.
 - `get_media_attachment`: Open a picture from a message.
 - `get_communication_frequency`: Get monthly message volume statistics.
-- `get_call_stats`: Summarize call history (duration, missed vs. answered).
+- `get_call_stats`: Summarize the calls with a specific number (durations, and how many were missed, rejected and so on).
 - `get_database_stats`: Count the stored messages and calls, and show how the last sync went.
 - `trigger_background_sync`: Start a sync with Google Drive.
 
@@ -627,7 +630,7 @@ docker stop smsviewer-test-db
 
 In PowerShell, set the address first with `$env:TEST_DATABASE_URL = "postgresql+asyncpg://postgres:test@localhost:5433/postgres"`, then run `python -m pytest`.
 
-Tests listed as `XFAIL` describe known bugs, each with its issue number. When you fix one, the run fails until you remove its `known_bug` marker in `tests/test_known_bugs.py`.
+A test for a known bug has a `pytest.mark.xfail` marker with the issue number, and is listed as `XFAIL`. When you fix the bug, the run fails until you remove the marker.
 
 Every pull request runs the tests on both databases, and checks that the Docker image builds and that no installed package has a known security advisory. Advisories that don't apply to this app are listed in `.github/workflows/tests.yml`, each with the reason.
 

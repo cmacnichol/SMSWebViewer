@@ -15,7 +15,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, BackgroundTasks
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import desc, distinct, func, or_, select, union_all
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -28,7 +28,9 @@ from app.models.call import Call
 from app.models.mms import MMS, MMSPart
 from app.models.sms import SMS
 from app.services import attachments
-from app.services.groups import Member, find_groups, group_name, in_group, members_of
+from app.services.call_status import call_status
+from app.services.contacts import count_contacts, find_contacts
+from app.services.groups import Member, group_name, members_of
 from app.services.message_status import message_status
 from app.services.normalization import GROUP_SEPARATOR, is_group
 from app.services.pipeline import (
@@ -70,8 +72,10 @@ UPLOAD_FORM = {
 class ContactResponse(BaseModel):
     normalized_address: str
     display_name: Optional[str] = None
-    message_count: int
+    message_count: int  # 0 for someone who only has calls
     last_message_date: Optional[int] = None
+    call_count: int
+    last_call_date: Optional[int] = None
     is_group: bool = False
     members: list[Member] = []  # only of a group
 
@@ -104,6 +108,7 @@ class SearchResult(MessageResponse):
 class CallResponse(BaseModel):
     id: int
     type: int
+    status: str  # the type in words, see call_status()
     duration: int
     readable_date: Optional[str] = None
     date_ms: int
@@ -141,61 +146,15 @@ async def list_contacts(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user_or_token),
 ):
-    """List all contacts and groups with message counts, sorted by most recent activity.
+    """List everyone with messages or calls, and all groups, with the latest conversation first.
+
+    Someone who only has calls has no `last_message_date`, and is sorted by `last_call_date` instead. For everyone else
+    the order doesn't depend on their calls.
 
     A search also finds the groups that someone is in. A group counts as named if the name of any member is known.
     """
-    sms_sub = select(SMS.normalized_address, SMS.contact_name, SMS.date_ms).where(SMS.user_id == current_user.id)
-    mms_sub = select(MMS.normalized_address, MMS.contact_name, MMS.date_ms).where(MMS.user_id == current_user.id)
-    combined = union_all(sms_sub, mms_sub).subquery()
-
-    stmt = (
-        select(
-            combined.c.normalized_address,
-            func.max(combined.c.contact_name).label("display_name"),
-            func.count().label("message_count"),
-            func.max(combined.c.date_ms).label("last_message_date"),
-        )
-        .where(~in_group(combined.c.normalized_address))
-        .group_by(combined.c.normalized_address)
-        .order_by(desc("last_message_date"))
-    )
-
-    if search:
-        pattern = f"%{search}%"
-        stmt = stmt.where(
-            or_(
-                combined.c.contact_name.ilike(pattern),
-                combined.c.normalized_address.ilike(pattern),
-            )
-        )
-
-    if filter == "named":
-        stmt = stmt.having(func.max(combined.c.contact_name) != None)  # noqa: E711
-        stmt = stmt.having(func.max(combined.c.contact_name) != "(Unknown)")
-    elif filter == "unknown":
-        stmt = stmt.having(
-            or_(
-                func.max(combined.c.contact_name) == None,  # noqa: E711
-                func.max(combined.c.contact_name) == "(Unknown)",
-            )
-        )
-
-    result = await session.execute(stmt)
-    contacts = [
-        ContactResponse(
-            normalized_address=r.normalized_address,
-            display_name=r.display_name,
-            message_count=r.message_count,
-            last_message_date=r.last_message_date,
-        )
-        for r in result.all()
-    ]
-    for group in await find_groups(session, _owned_by(current_user), search):
-        named = any(member["name"] for member in group["members"])
-        if filter in (None, "all", "named" if named else "unknown"):
-            contacts.append(ContactResponse(**group, display_name=group_name(group["members"]), is_group=True))
-    return sorted(contacts, key=lambda contact: contact.last_message_date, reverse=True)
+    named = {"named": True, "unknown": False}.get(filter)
+    return await find_contacts(session, _owned_by(current_user), search, named)
 
 
 def _media_parts(message: MMS) -> list[MediaPart]:
@@ -340,7 +299,7 @@ async def get_calls(
     results = (await session.execute(stmt)).scalars().all()
     return [
         CallResponse(
-            id=c.id, type=c.type, duration=c.duration,
+            id=c.id, type=c.type, status=call_status(c.type), duration=c.duration,
             readable_date=c.readable_date, date_ms=c.date_ms,
             contact_name=c.contact_name,
         )
@@ -357,7 +316,7 @@ async def get_stats(
     sms_count = (await session.execute(select(func.count(SMS.id)).where(SMS.user_id == current_user.id))).scalar() or 0
     mms_count = (await session.execute(select(func.count(MMS.id)).where(MMS.user_id == current_user.id))).scalar() or 0
     call_count = (await session.execute(select(func.count(Call.id)).where(Call.user_id == current_user.id))).scalar() or 0
-    contact_count = (await session.execute(select(func.count(distinct(SMS.normalized_address))).where(SMS.user_id == current_user.id))).scalar() or 0
+    contact_count = await count_contacts(session, _owned_by(current_user))
 
     return {
         "total_sms": sms_count,

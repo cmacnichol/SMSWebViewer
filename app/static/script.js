@@ -25,6 +25,7 @@ let contactsData = [];
 const groupMembers = new Map(); // of each group that was in the contact list or a search result, by its address
 let conversationData = null; // all messages of the open conversation, once they have arrived
 let callsData = null; // the same for its calls
+let openedCalls = false; // see showTabFor
 let currentMessagesToRender = [];
 let lastRequest = 0; // numbers the requests for contacts and conversations, in the order they are made
 let latestView = 0; // see startView
@@ -337,7 +338,8 @@ async function renderContacts(contacts) {
                     : make('div', { className: 'contact-name' }, name),
                 make('div', { className: 'contact-number' },
                     c.is_group ? groupMark(c.members) : name === c.normalized_address ? '' : c.normalized_address)),
-            make('span', { className: 'contact-count' }, c.message_count));
+            make('span', { className: 'contact-count' },
+                c.message_count || `${c.call_count} call${c.call_count === 1 ? '' : 's'}`));
         li.addEventListener('click', () => selectContact(c.normalized_address));
         li.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' || e.key === ' ') {
@@ -383,10 +385,20 @@ function renderMessages(messages, append = false, forceChunkSize = null) {
         chatWindow.scrollTop = chatWindow.scrollHeight - oldScrollHeight;
     } else {
         chatWindow.appendChild(fragment);
-        chatWindow.scrollTop = chatWindow.scrollHeight;
+        openAt(chatWindow, 'end');
     }
     
     renderedCount += chunk.length;
+}
+
+// Scrolls a list that was just filled to its start or end. If it is behind the other tab or the contacts, this waits
+// until it is shown, unless it has been filled with something else by then.
+function openAt(list, side) {
+    const row = list.lastElementChild;
+    const scroll = () => {
+        if (row === list.lastElementChild) list.scrollTop = side === 'end' ? list.scrollHeight : 0;
+    };
+    list.clientHeight ? scroll() : shown(list).then(scroll);
 }
 
 function dayName(ms) {
@@ -565,6 +577,17 @@ function highlighted(text, search) {
         .map((piece, i) => i % 2 ? make('mark', {}, piece) : piece);
 }
 
+// The words for each type come from the server. The icons differ in shape, not only in colour.
+const CALL_ICONS = {
+    1: ['incoming', 'fa-arrow-down'],
+    2: ['outgoing', 'fa-arrow-up'],
+    3: ['missed', 'fa-phone-slash'],
+    4: ['other', 'fa-voicemail'],
+    5: ['missed', 'fa-xmark'],
+    6: ['missed', 'fa-ban'],
+    7: ['other', 'fa-mobile-screen'],
+};
+
 function renderCalls(calls, refresh = false) {
     if (calls.length === 0) {
         callsWindow.innerHTML = `
@@ -575,18 +598,15 @@ function renderCalls(calls, refresh = false) {
         return;
     }
     const rows = calls.map(call => {
-        const typeMap = {
-            1: { label: 'Incoming', cls: 'incoming', icon: 'fa-phone-arrow-down' },
-            2: { label: 'Outgoing', cls: 'outgoing', icon: 'fa-phone-arrow-up' },
-            3: { label: 'Missed', cls: 'missed', icon: 'fa-phone-missed' }
-        };
-        const info = typeMap[call.type] || typeMap[1];
-        const duration = call.duration > 0 ? formatDuration(call.duration) : 'No answer';
+        const [kind, icon] = CALL_ICONS[call.type] || ['other', 'fa-question'];
+        // Nobody answered here, but that isn't what happened with the other types
+        const noAnswer = [1, 2, 3].includes(call.type) ? 'No answer' : '';
+        const duration = call.duration > 0 ? formatDuration(call.duration) : noAnswer;
 
         return make('div', { className: 'call-item', id: `call-${call.id}` },
-            make('div', { className: `call-icon ${info.cls}` }, make('i', { className: `fas ${info.icon}` })),
+            make('div', { className: `call-icon ${kind}` }, make('i', { className: `fas ${icon}`, ariaHidden: 'true' })),
             make('div', { className: 'flex-grow-1' },
-                make('div', { style: 'font-weight:500; font-size:0.85rem;' }, info.label),
+                make('div', { style: 'font-weight:500; font-size:0.85rem;' }, call.status),
                 make('div', { style: 'font-size:0.75rem; color:var(--text-secondary);' }, call.readable_date || formatTimestamp(call.date_ms))),
             make('div', { style: 'font-size:0.8rem; color:var(--text-secondary);' }, duration));
     });
@@ -594,8 +614,8 @@ function renderCalls(calls, refresh = false) {
         updateList(callsWindow, rows);
         return;
     }
-    callsWindow.innerHTML = '';
-    rows.forEach(row => callsWindow.appendChild(row));
+    callsWindow.replaceChildren(...rows);
+    openAt(callsWindow, 'start');
 }
 
 function updateSyncStatus(data) {
@@ -658,6 +678,23 @@ function updateSyncStatus(data) {
 }
 
 // ---- Actions ----
+// Opens the calls of someone who has no messages, and goes back to the messages for the next contact who has some.
+// If someone opens a tab themselves, it stays open for every contact with messages.
+function showTabFor(normalizedAddress) {
+    const callsTab = document.getElementById('calls-tab');
+    const contact = contactsData.find(c => c.normalized_address === normalizedAddress);
+    if (contact?.message_count === 0) {
+        if (callsTab.classList.contains('active')) return;
+        callsTab.click();
+        openedCalls = true;
+    } else if (openedCalls) {
+        document.getElementById('messages-tab').click();
+        openedCalls = false;
+    }
+}
+
+document.getElementById('content-tabs').addEventListener('show.bs.tab', () => { openedCalls = false; });
+
 async function selectContact(normalizedAddress, targetMsgId = null) {
     // Reset the search bar now, so that anything typed while the messages load is kept
     conversationSearch.value = '';
@@ -670,6 +707,7 @@ async function selectContact(normalizedAddress, targetMsgId = null) {
     }
     // Mobile View specific
     document.getElementById('app-container').classList.add('mobile-chat-active');
+    showTabFor(normalizedAddress);
 
     chatWindow.innerHTML = `
         <div class="d-flex justify-content-center align-items-center mt-5">
@@ -979,21 +1017,28 @@ searchStartDate.addEventListener('change', applyFilters);
 searchEndDate.addEventListener('change', applyFilters);
 
 // Export Functions
+// Calls aren't part of any export
+function hasMessagesToExport() {
+    if (currentContact !== null && conversationData?.length !== 0) return true;
+    alert('Select a contact with messages first.');
+    return false;
+}
+
 exportBtnCSV.addEventListener('click', (e) => {
     e.preventDefault();
-    if (currentContact === null) { alert('Select a contact first.'); return; }
+    if (!hasMessagesToExport()) return;
     window.location.href = `${API_BASE}/export/csv/${encodeURIComponent(currentContact)}`;
 });
 
 exportBtnJSON.addEventListener('click', (e) => {
     e.preventDefault();
-    if (currentContact === null) { alert('Select a contact first.'); return; }
+    if (!hasMessagesToExport()) return;
     window.location.href = `${API_BASE}/export/json/${encodeURIComponent(currentContact)}`;
 });
 
 exportBtnMedia.addEventListener('click', (e) => {
     e.preventDefault();
-    if (currentContact === null) { alert('Select a contact first.'); return; }
+    if (!hasMessagesToExport()) return;
     window.location.href = `${API_BASE}/export/media/${encodeURIComponent(currentContact)}`;
 });
 

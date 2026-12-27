@@ -243,7 +243,7 @@ def redirect_google(google, replace=setattr) -> None:
 def checked(response: httpx.Response) -> httpx.Response:
     """Stop the test if a request it relies on failed.
 
-    Not an assertion, so that a broken app can't pass for one of the bugs in test_known_bugs.py.
+    Not an assertion, so that a broken app can't pass for a known bug, which a test expects.
     """
     if response.is_error:
         raise RuntimeError(f"{response.request.method} {response.url}: {response.status_code} {response.text}")
