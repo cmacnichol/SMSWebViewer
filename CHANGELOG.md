@@ -37,15 +37,17 @@ What you may notice afterwards:
 - **Scripts that use an API token** get error 403 if they do more than read messages or start a sync. To upload backups or manage the app, they have to [log in with a password](README.md#api-tokens) instead. Existing tokens otherwise work as before, and those without an expiry date still have none.
 - **Senders with a name**, such as `GOOGLE`, or with an email address move to conversations of their own, also those you imported before. Scripts and AI assistants find them under that name, for example `BANK24` instead of `24`.
 - **Group conversations** are rebuilt, also those you imported before. Scripts and AI assistants find a group under the numbers of its members with `~` in between, such as `+14155550101~+14155550102`, instead of one long number.
-- **Contact cards, calendar items and other text files** in messages you already have can only come from a backup. The next Google Drive sync adds them. If you upload your backups, upload the latest one again. No message is stored twice.
+- **Who sent each group message** can only come from a backup, and so can contact cards, calendar items and other text files. The next Google Drive sync adds them to the messages you already have, from your newest backup. If you upload your backups, upload the latest one again. No message is stored twice.
+- **Google Drive syncs import every new backup** in the folder, not only the newest. Backups up to your last sync before the upgrade count as imported. If each of your backups only has the messages since the one before, earlier versions may have missed some. Upload those files to add them.
 - **Google Drive** stays connected, but syncs stop until the web app and the worker have the same private `SECRET_KEY`. The page says so. If you change the key later, everyone has to reconnect.
 - **Dashboards** can't show the app in a frame any more, and browsers refuse scripts that a proxy or a service such as Cloudflare adds to its page.
 - **Scripts that read CSV exports** need a change, because the files have a [new format](README.md#exports): tabs between the values, and UTF-16 text.
+- **Scripts that read the contact list** (`/api/contacts`) also get numbers that only have calls. Their `last_message_date` is `null`, and the new fields `call_count` and `last_call_date` tell about the calls.
 - **Scripts that send JSON** have to say so with the header `Content-Type: application/json`.
 - **AI assistants that start the MCP server with `docker exec`**, also over SSH, need a [new command and an API token](README.md#testing-the-mcp-server).
 - **Alerts may start arriving** for notification addresses you saved earlier, because earlier versions couldn't send any. Alerts for failed syncs are on by default.
 - **Outside the US**, the next scheduled sync may add some messages a second time. Earlier versions stored numbers from scheduled syncs under US rules.
-- **With several users**, the next Google Drive sync downloads the backup again, to add messages that were skipped because another user already had them. Each user's copy takes its own space, and AI tokens that cover all users count every copy.
+- **With several users**, the next Google Drive sync downloads the newest backup again, to add messages that were skipped because another user already had them. Each user's copy takes its own space, and AI tokens that cover all users count every copy.
 
 ### Known problems
 
@@ -57,7 +59,8 @@ This is not new in this version:
 
 - **Import progress:** The page shows how far an upload or sync is. If a restart or update cuts one short, the page says so, and you can safely repeat it.
 - **Senders with a name or an email address** each have their own conversation. Before, their name was lost, and most of them shared one that couldn't be opened. Messages without any number are together under "No number".
-- **Group conversations** list their members by name or number, and are the same conversation whatever order a backup has them in. Searching the contacts for someone also finds their groups. Exports, search results and AI assistants name the members too.
+- **Group conversations** list their members by name or number, and are the same conversation whatever order a backup has them in. Each message shows who sent it, or "Unknown sender" if the backup doesn't tell. Searching the contacts for someone also finds their groups. Exports, search results and AI assistants name the members and senders too.
+- **Numbers that only have calls** are in the contact list and open to their calls. The search, the filters, the total in Settings and AI assistants include them too.
 - **Contact cards, calendar items and other text files** in picture messages can be downloaded, and are part of the media export. Before, only the word "null" was left of them.
 - **Drafts, failed and unsent messages** are marked in conversations and search results. CSV and PDF exports and AI assistants name them too, instead of calling them sent.
 - **Logout Everywhere** in the menu ends all your logins, on every device.
@@ -73,7 +76,8 @@ This is not new in this version:
 - **The pages about the API** (`/docs`, `/redoc` and `/openapi.json`) need a login.
 - **Several users can import the same backup.** Each gets a complete copy. Before, a message that one user had was skipped for everyone else.
 - **Large imports** no longer slow the app down, and memory use no longer grows with the size of the backup. Each user has one import at a time.
-- **Damaged backups:** Messages before the damaged part are now kept, and the page says how many were added.
+- **Google Drive syncs** import all new and changed backups in the folder, from the oldest to the newest, and show which one they are at. The first sync of a folder imports all backups in it, which can take hours if there are many large ones. Files that aren't XML backups are skipped, and the page names them.
+- **Damaged backups:** Messages before the damaged part are now kept, and the page says how many were added. A damaged backup in Google Drive no longer keeps the others from being imported. The page and the alert name it, and the next sync tries it again.
 - **Scheduled syncs pause** while Google Drive is disconnected, and go on with the same schedule once you reconnect.
 - **Connecting Google Drive** has to be finished within 10 minutes, and in the browser you started with. Open the app at the address that `OAUTH_REDIRECT_URI` starts with. If something goes wrong, the page explains it.
 - **Disconnecting Google Drive** also asks Google to withdraw the app's access. Others who connected the same Google account then have to reconnect.
@@ -91,7 +95,9 @@ This is not new in this version:
 - **API tokens** can be created from the web page again.
 - **Global search** shows its results on phones.
 - **Conversations:** Messages keep their line breaks, dark mode covers every dialog, and one readable date label shows while you scroll. Switching contacts quickly always shows the right conversation.
+- **Calls** that went to voicemail, or were rejected, blocked or answered on another device, say so. Before, they were shown as incoming. Every call has a visible icon, and calls from hidden numbers are together under "No number".
 - **Date labels** show the year.
+- **The list of users** is sorted by name.
 - **PDF exports** contain every line of long messages. Emoji, and letters that the PDF's font doesn't have, appear as `[?]`.
 - **AI assistants** can search for text that is only digits, such as part of a phone number. Starting the MCP server with `docker exec` works again.
 - **Your place is kept** in conversations and lists when a sync or upload finishes.

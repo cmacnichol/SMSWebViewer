@@ -139,11 +139,11 @@ def test_user_management(page, admin):
     checked(admin.post("/api/user/create", json=account))
     _open_dialog(page, "#userManagementModal")
 
-    expect(page.locator(".user-name")).to_have_text(["admin", MARKUP])
-    expect(page.locator(".user-role")).to_have_text(["admin", MARKUP])
+    expect(page.locator(".user-name")).to_have_text([MARKUP, "admin"])
+    expect(page.locator(".user-role")).to_have_text([MARKUP, "admin"])
 
     page.on("dialog", lambda dialog: dialog.accept())
-    delete = page.locator(".btn-delete-user").last
+    delete = page.locator(".btn-delete-user").first
     expect(delete).to_have_attribute("aria-label", f"Delete user {MARKUP}")
     delete.click()
     expect(page.locator(".user-name")).to_have_text(["admin"])
