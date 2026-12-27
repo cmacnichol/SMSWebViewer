@@ -9,7 +9,6 @@ import os
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
-from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -17,6 +16,8 @@ from app.api.routes import router as main_router
 from app.api.auth import router as gdrive_auth_router
 from app.api.user_auth import router as user_auth_router
 from app.api.gdrive import router as gdrive_router
+from app.core.api_docs import redoc_page, swagger_page
+from app.core.browser_security import BrowserSecurity
 from app.core.config import check_login_settings, get_settings, require_private_signing_key
 from app.core.database import init_db
 from app.core.mcp_server import mcp
@@ -59,7 +60,13 @@ async def lifespan(app: FastAPI):
     logger.info("SMS Web Viewer shut down.")
 
 
-app = FastAPI(
+class App(FastAPI):
+    def build_middleware_stack(self):
+        # Around everything else, because the answer to an unexpected error doesn't pass the middleware added below
+        return BrowserSecurity(super().build_middleware_stack())
+
+
+app = App(
     title="SMS Web Viewer",
     description="SMS Backup & Restore viewer with Google Drive integration",
     version="2.0.0",
@@ -185,12 +192,12 @@ async def api_description():
 
 @app.get("/docs", include_in_schema=False, dependencies=[Depends(get_current_user)])
 async def api_docs():
-    return get_swagger_ui_html(openapi_url="/openapi.json", title=f"{app.title} - Swagger UI")
+    return swagger_page(f"{app.title} - Swagger UI")
 
 
 @app.get("/redoc", include_in_schema=False, dependencies=[Depends(get_current_user)])
 async def api_reference():
-    return get_redoc_html(openapi_url="/openapi.json", title=f"{app.title} - ReDoc")
+    return redoc_page(f"{app.title} - ReDoc")
 
 
 @app.get("/health")

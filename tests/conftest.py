@@ -9,12 +9,14 @@ environment is ignored, and `.env` is never read. Set `TEST_DATABASE_URL` to use
 
 import asyncio
 import contextlib
+import functools
 import os
 import secrets
 import sys
 import sysconfig
 import tempfile
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -213,13 +215,41 @@ def browser():
         yield playwright.chromium.launch(channel="chrome")
 
 
+def _wait_for_function(page, expression, *, arg=None, timeout=30_000):
+    """Stands in for Playwright's own, which needs `eval` while it waits. The page's security policy refuses that."""
+    deadline = time.monotonic() + timeout / 1000
+    while not page.evaluate(expression, arg):
+        assert time.monotonic() < deadline, f"This never became true: {expression}"
+        page.wait_for_timeout(10)
+
+
+@contextlib.contextmanager
+def _open_tab(browser, live_app, admin, is_blocked=lambda url: False):
+    """A browser tab in which the admin is logged in. The test fails if the page breaks its own security policy."""
+    with browser.new_context(base_url=live_app.url) as context:
+        context.route(lambda url: not url.startswith(live_app.url) or is_blocked(url), lambda route: route.abort())
+        context.add_cookies([{"name": "access_token", "value": admin.cookies["access_token"], "url": live_app.url}])
+        page = context.new_page()
+        page.wait_for_function = functools.partial(_wait_for_function, page)
+        page.refused = []
+        page.on("console", lambda line: "Content Security Policy" in line.text and page.refused.append(line.text))
+        yield page
+        assert page.refused == []
+
+
 @pytest.fixture
 def page(browser, live_app, admin):
     """A browser tab in which the admin is logged in. It can reach the app and nothing else.
 
-    Bootstrap comes from another site, so the page has no styling, and its dialogs are always visible.
+    It doesn't get the bundled libraries, such as Bootstrap, so the page has no styling, and its dialogs are always
+    visible. `complete_page` has them.
     """
-    with browser.new_context(base_url=live_app.url) as context:
-        context.route(lambda url: not url.startswith(live_app.url), lambda route: route.abort())
-        context.add_cookies([{"name": "access_token", "value": admin.cookies["access_token"], "url": live_app.url}])
-        yield context.new_page()
+    with _open_tab(browser, live_app, admin, is_blocked=lambda url: "/static/vendor/" in url) as page:
+        yield page
+
+
+@pytest.fixture
+def complete_page(browser, live_app, admin):
+    """The same with the libraries, as people see it."""
+    with _open_tab(browser, live_app, admin) as page:
+        yield page

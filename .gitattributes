@@ -1,2 +1,5 @@
 # Shell scripts run inside Linux containers, which can't start them with Windows line endings
 *.sh text eol=lf
+
+# Bundled libraries must stay exactly as published, or their checksums don't match
+app/static/vendor/** -text
