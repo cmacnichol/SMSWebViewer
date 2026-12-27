@@ -13,7 +13,9 @@ from authlib.integrations.starlette_client import OAuth
 from app.core.config import get_settings
 from app.core.database import get_session
 from app.core.security import (
+    as_utc,
     create_access_token,
+    is_expired,
     verify_password,
     get_current_user,
     get_password_hash
@@ -56,7 +58,7 @@ class ChangePasswordRequest(BaseModel):
 class CreateTokenRequest(BaseModel):
     description: str = "Generated API Token"
     is_global: bool = False
-    expires_in_days: Optional[int] = Field(default=None, ge=1, le=3650, description="Token lifetime in days. Omit for non-expiring tokens.")
+    expires_in_days: Optional[int] = Field(default=90, ge=1, le=3650, description="Token lifetime in days. Use null for a token that never expires.")
 
 
 @router.post("/login")
@@ -261,7 +263,17 @@ async def list_tokens(current_user: User = Depends(get_current_user), db: AsyncS
     """List API tokens for the current user."""
     stmt = select(ApiToken).where(ApiToken.user_id == current_user.id)
     tokens = (await db.execute(stmt)).scalars().all()
-    return [{"id": t.id, "created_at": t.created_at, "is_global": t.is_global, "description": t.description} for t in tokens]
+    return [
+        {
+            "id": t.id,
+            "created_at": as_utc(t.created_at),
+            "expires_at": as_utc(t.expires_at),
+            "expired": is_expired(t),
+            "is_global": t.is_global,
+            "description": t.description,
+        }
+        for t in tokens
+    ]
 
 
 @router.post("/tokens")

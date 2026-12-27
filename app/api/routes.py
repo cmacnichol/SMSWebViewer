@@ -20,7 +20,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.database import get_session
 from app.core.request_limits import receive_backup
-from app.core.security import get_current_user
+from app.core.security import get_current_user, get_current_user_or_token
 from app.core.sync_lock import AlreadyImporting
 from app.models.user import User
 from app.models.call import Call
@@ -114,7 +114,7 @@ async def list_contacts(
     search: Optional[str] = Query(None),
     filter: Optional[str] = Query(None, pattern="^(all|named|unknown)$"),
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_token),
 ):
     """List all contacts with message counts, sorted by most recent activity."""
     sms_sub = select(SMS.normalized_address, SMS.contact_name, SMS.date_ms).where(SMS.user_id == current_user.id)
@@ -180,7 +180,7 @@ async def get_conversation(
     normalized_address: str,
     search: Optional[str] = Query(None),
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_token),
 ):
     """Get all messages for a contact, chronologically sorted. Those with the same time keep the order of the backup."""
     sms_stmt = select(SMS).where(
@@ -231,7 +231,7 @@ async def global_search(
     q: str = Query(..., min_length=1, max_length=500),
     limit: int = Query(50, ge=1, le=500),
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_token),
 ):
     """Full-text search across all SMS and MMS messages."""
     pattern = f"%{q}%"
@@ -283,7 +283,7 @@ async def global_search(
 async def get_calls(
     normalized_address: str,
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_token),
 ):
     """Get call log for a contact."""
     stmt = (
@@ -305,7 +305,7 @@ async def get_calls(
 @router.get("/stats")
 async def get_stats(
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_token),
 ):
     """Global statistics."""
     sms_count = (await session.execute(select(func.count(SMS.id)).where(SMS.user_id == current_user.id))).scalar() or 0
@@ -326,7 +326,7 @@ async def get_mms_media(
     mms_id: int,
     part_id: int,
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_token),
 ):
     """Serve MMS media attachment from the database, to show if it is a common photo, video or audio type."""
     stmt = select(MMSPart).join(MMS).where(
@@ -360,7 +360,7 @@ def _csv_cell(text: Optional[str]) -> Optional[str]:
 async def export_csv(
     normalized_address: str,
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_token),
 ):
     """Export conversation as CSV download (SMS + MMS)."""
     sms_stmt = (
@@ -422,7 +422,7 @@ async def export_csv(
 async def export_json(
     normalized_address: str,
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_token),
 ):
     """Export conversation as JSON download (SMS + MMS)."""
     sms_stmt = (
@@ -478,7 +478,7 @@ async def export_media(
     normalized_address: str,
     background_tasks: BackgroundTasks,
     session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_token),
 ):
     """Export all media attachments for a conversation as a ZIP file."""
     # Query only the MMSPart and the dates directly to avoid loading entire MMS objects
@@ -529,7 +529,7 @@ async def export_media(
 
 
 @router.post("/sync")
-async def trigger_sync(current_user: User = Depends(get_current_user)):
+async def trigger_sync(current_user: User = Depends(get_current_user_or_token)):
     """Manually trigger the ingestion pipeline (runs in background)."""
     try:
         await start_sync(current_user.id)
@@ -539,7 +539,7 @@ async def trigger_sync(current_user: User = Depends(get_current_user)):
 
 
 @router.get("/sync/status", response_model=SyncStatusResponse)
-async def get_sync_status_endpoint(current_user: User = Depends(get_current_user)):
+async def get_sync_status_endpoint(current_user: User = Depends(get_current_user_or_token)):
     """Get the current sync status for the current user. An upload that is running is shown instead."""
     return await get_sync_status(current_user.id)
 
