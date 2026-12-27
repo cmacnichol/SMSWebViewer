@@ -161,11 +161,10 @@ def test_reading_older_messages(page, admin, import_more):
     _expect_place(page, CHAT, place)
     _expect_panel(page, "conversation")
 
-    # The rest still appears when scrolling up
-    for _ in range(3):
+    # The rest still appears when scrolling up, 50 messages at a time
+    for oldest in ("Ada message 021", "Before all"):
         page.locator(CHAT).evaluate("list => { list.scrollTop = 0; }")
-        page.evaluate(NEXT_FRAME)
-    expect(page.locator(".message-bubble > div:first-child").first).to_have_text("Before all")
+        expect(page.locator(".message-bubble > div:first-child").first).to_have_text(oldest)
 
 
 @import_more

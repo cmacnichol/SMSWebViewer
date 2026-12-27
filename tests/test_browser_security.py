@@ -146,7 +146,8 @@ def test_buttons_that_had_inline_scripts(page, how):
 
 
 @pytest.mark.usefixtures("google")
-def test_connecting_google_drive_leaves_the_page(page):
+def test_connecting_google_drive_leaves_the_page(page, live_app, monkeypatch):
+    monkeypatch.setattr(get_settings(), "OAUTH_REDIRECT_URI", f"{live_app.url}/api/auth/callback")
     page.goto("/static/index.html")
     with page.expect_request(re.compile("^https://accounts.google.com/")) as request:
         page.locator("#btn-connect-gdrive").dispatch_event("click")

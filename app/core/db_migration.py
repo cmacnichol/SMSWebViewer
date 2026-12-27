@@ -6,7 +6,8 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
-from app.core.config import get_settings
+from app.core.config import get_settings, secret_key_problem
+from app.core.encryption import ENCRYPTED, encrypt
 from app.core.security import get_password_hash
 
 logger = logging.getLogger(__name__)
@@ -170,6 +171,33 @@ async def run_multi_tenant_migration(conn: AsyncConnection):
             {"admin_id": admin_id}
         )
     logger.info("Migrated all unassigned legacy records to Default Admin.")
+
+
+async def encrypt_google_logins(engine: AsyncEngine) -> None:
+    """Encrypt the Google logins that version 1.3.4 or earlier saved as they are.
+
+    Only the web app calls this, because the worker could have no SECRET_KEY or a different one, and the web app
+    couldn't read them then. Without a key, they stay as they are and aren't used.
+    """
+    async with engine.begin() as conn:
+        if conn.dialect.name == "sqlite":
+            await conn.exec_driver_sql("PRAGMA secure_delete = ON")  # or the old text could stay in the file
+        for column in ("gdrive_refresh_token", "gdrive_access_token"):
+            saved = await conn.execute(text(f"SELECT id, {column} FROM app_config WHERE {column} <> ''"))
+            for config_id, login in saved.all():
+                if login.startswith(ENCRYPTED):
+                    continue
+                if problem := secret_key_problem(get_settings()):
+                    logger.warning(
+                        f"The saved Google Drive connection can't be used, because SECRET_KEY {problem}. "
+                        "Open Settings in the app to see what to do."
+                    )
+                    return
+                await conn.execute(
+                    # An earlier version could still be running and have changed it
+                    text(f"UPDATE app_config SET {column} = :encrypted WHERE id = :id AND {column} = :login"),
+                    {"encrypted": encrypt(login), "id": config_id, "login": login},
+                )
 
 
 async def give_admin_a_password(engine: AsyncEngine) -> None:

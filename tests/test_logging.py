@@ -14,7 +14,16 @@ import pytest
 import yaml
 
 from tests.conftest import POSTGRES_SERVER, REPO, SANDBOX, _temporary_postgres_database
-from tests.support import AiClient, GoogleStandIn, checked, connect_drive, get_json, import_record, log_in
+from tests.support import (
+    AiClient,
+    GoogleStandIn,
+    answer_from_google,
+    checked,
+    connect_drive,
+    get_json,
+    import_record,
+    log_in,
+)
 from tests.test_notifications import StandIn
 
 # Runs the command in entrypoint.sh, but with a stand-in for Google, and prints the port
@@ -268,7 +277,12 @@ def test_nothing_private_is_logged_at_any_level(start, google, notification_serv
         assert client.get("/api/contacts?search=private-name", headers=websocket).status_code == 403
 
         # Google Drive, notifications, and syncs that work and fail
-        checked(client.get("/api/auth/callback", params={"code": "private-code"}))
+        for answer in ({"error": "private-error"}, {"code": "private-code"}, {}):
+            drive = answer_from_google(get_json(client, "/api/auth/login")["url"], **answer)
+            attempt = client.cookies["drive_attempt"]
+            page = checked(client.get(drive)).headers["location"]
+            assert page == f"/static/index.html?auth={'failed' if answer else 'success'}"
+        state = httpx.URL(drive).params["state"]
         checked(client.get("/api/gdrive/folders"))
         settings = {"folder_id": "made-up-folder", "notification_urls": address, "notify_on_success": True}
         checked(client.post("/api/gdrive/settings", json=settings))
@@ -284,7 +298,8 @@ def test_nothing_private_is_logged_at_any_level(start, google, notification_serv
         cookie = client.cookies["access_token"]
 
     log = processes.log
-    private = {"private-", too_large, token, cookie, os.environ["SECRET_KEY"], *google.logins, *google.access_tokens}
+    private = {"private-", too_large, token, cookie, attempt, state, os.environ["SECRET_KEY"]}
+    private |= google.logins | google.access_tokens
     assert not [line for line in (log + processes.output).splitlines() if any(text in line for text in private)]
     assert (log + processes.output).count(first_password) == 1
 

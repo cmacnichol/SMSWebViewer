@@ -1,7 +1,9 @@
 """Helpers shared by the tests: running the real app, importing backups, calling the AI tools."""
 
 import asyncio
+import base64
 import functools
+import hashlib
 import http.server
 import itertools
 import json
@@ -13,7 +15,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httplib2
 import httpx
@@ -79,6 +81,7 @@ class GoogleStandIn(http.server.ThreadingHTTPServer):
 
     Google's own library talks to it, so the tests cover how that really behaves. A login (refresh token)
     works until the user withdraws it. It is exchanged for access tokens, which Drive accepts until they expire.
+    Everyone who connects has the same Google account, and Google withdraws all logins of an account together.
     """
 
     daemon_threads = True
@@ -87,8 +90,9 @@ class GoogleStandIn(http.server.ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), self.Handler)
         self.url = f"http://127.0.0.1:{self.server_port}"
         self.logins, self.access_tokens = set(), set()
-        self.requests = []  # "token", "list" or the name of the file, or "more of" it, for each request
-        self.login_error = self.drive_error = None  # set to (status, body) to answer with that
+        self.used_codes = set()
+        self.requests = []  # "token", "revoke", "list" or the name of the file, or "more of" it, for each request
+        self.login_error = self.revoke_error = self.drive_error = None  # set to (status, body) to answer with that
         self.cut_off = False  # whether to hang up in the middle of each download
         self._numbers = itertools.count(1)
         self._gate = self._held = None
@@ -120,11 +124,17 @@ class GoogleStandIn(http.server.ThreadingHTTPServer):
         def do_POST(self):
             google = self.server
             form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            if self.path == "/revoke":
+                return self._revoke(form["token"][0])
             self._received("token")
             if google.login_error:
                 return self._answer(*google.login_error)
             answer = {}
             if form["grant_type"] == ["authorization_code"]:
+                code = form["code"][0]
+                if code in google.used_codes or code != _code_for(_challenge(form["code_verifier"][0])):
+                    return self._answer(400, {"error": "invalid_grant", "error_description": "Malformed auth code."})
+                google.used_codes.add(code)
                 answer["refresh_token"] = f"made-up-login-{next(google._numbers)}"
                 google.logins.add(answer["refresh_token"])
             elif form["refresh_token"][0] not in google.logins:
@@ -157,6 +167,17 @@ class GoogleStandIn(http.server.ThreadingHTTPServer):
             changed = f"2024-{next(google._numbers):06}"  # the phone makes a new backup before each sync
             self._answer(200, {"files": [{"id": name, "name": name, "modifiedTime": changed}]})
 
+        def _revoke(self, token):
+            google = self.server
+            self._received("revoke")
+            if google.revoke_error:
+                return self._answer(*google.revoke_error)
+            if token not in google.logins | google.access_tokens:
+                return self._answer(400, {"error": "invalid_token", "error_description": "Token expired or revoked"})
+            google.logins.clear()
+            google.access_tokens.clear()
+            self._answer(200, {})
+
         def _received(self, request):
             gate, held = self.server._gate, self.server._held
             self.server.requests.append(request)
@@ -180,6 +201,24 @@ class GoogleStandIn(http.server.ThreadingHTTPServer):
 
         def log_message(self, *_):
             pass
+
+
+def _challenge(code_verifier: str) -> str:
+    """What the app sends to Google first, to show later that it was the one who started this (PKCE)."""
+    return base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode()).digest()).decode().rstrip("=")
+
+
+def _code_for(challenge: str) -> str:
+    return f"made-up-code-{challenge}"
+
+
+def answer_from_google(url: str, **answer: str) -> str:
+    """Where Google sends the browser of someone who has opened this address there and agreed, or as `answer` says."""
+    asked = {name: value for name, (value,) in parse_qs(urlsplit(url).query).items()}
+    if asked["code_challenge_method"] != "S256":
+        raise RuntimeError(f"Google wouldn't accept this address: {url}")
+    answer = {"state": asked["state"], **(answer or {"code": _code_for(asked["code_challenge"])})}
+    return f"/api/auth/callback?{urlencode(answer)}"
 
 
 def redirect_google(google, replace=setattr) -> None:
@@ -213,7 +252,10 @@ def checked(response: httpx.Response) -> httpx.Response:
 
 def connect_drive(client: httpx.Client) -> None:
     """Connect Google Drive as someone does by clicking Connect and agreeing. Needs the `google` fixture."""
-    checked(client.get("/api/auth/callback", params={"code": "made-up-code"}))
+    url = get_json(client, "/api/auth/login")["url"]
+    page = checked(client.get(answer_from_google(url))).headers["location"]
+    if page != "/static/index.html?auth=success":
+        raise RuntimeError(f"Google Drive wasn't connected: {page}")
 
 
 def log_in(client: httpx.Client, username: str, password: str) -> httpx.Response:
