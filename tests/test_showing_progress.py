@@ -1,7 +1,11 @@
 """The page shows how far an upload or a sync is, and what happens if there already is one."""
 
+import asyncio
+
 import pytest
 from playwright.sync_api import expect
+
+from app.services.pipeline import Progress
 
 LAST_SYNC = {"status": "success", "timestamp": "2024-01-01T12:00:00Z", "error": None, "stats": {"sms": 3}}
 NEVER = {"status": "never", "timestamp": None, "error": None, "stats": {}}
@@ -178,3 +182,28 @@ def test_a_page_that_is_opened_during_an_import(page, app):
     app.show(_running(uploading=20), "Uploading (20%)...", 20)
     app.show(LAST_SYNC, "Sync Complete!")
     app.wait_for_refresh()
+
+
+def test_the_saved_step_is_never_an_older_one(live_app):
+    """Other copies of the app show what is saved. The end of a download can still be on its way there."""
+    saved = []
+
+    async def begin_a_step_during_a_slow_save():
+        slow = asyncio.Event()
+
+        async def save(stats):
+            stats = dict(stats)
+            if stats == {"progress": 100}:
+                await slow.wait()
+            saved.append(stats)
+
+        progress = Progress(save)
+        download = asyncio.create_task(progress.show(progress=100))
+        await asyncio.sleep(0)
+        importing = asyncio.create_task(progress.show(processed=0))
+        await asyncio.sleep(0)
+        slow.set()
+        await asyncio.gather(download, importing)
+
+    live_app.run(begin_a_step_during_a_slow_save())
+    assert saved == [{"progress": 100}, {"processed": 0}]
