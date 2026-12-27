@@ -10,7 +10,7 @@ from sqlalchemy import delete, select
 
 from authlib.integrations.starlette_client import OAuth
 
-from app.core.config import get_settings
+from app.core.config import MIN_PASSWORD_LENGTH, get_settings
 from app.core.database import get_session
 from app.core.security import (
     as_utc,
@@ -18,7 +18,9 @@ from app.core.security import (
     is_expired,
     verify_password,
     get_current_user,
-    get_password_hash
+    get_password_hash,
+    get_user_choosing_password,
+    must_change_password,
 )
 from pydantic import BaseModel, Field
 from app.models.user import User
@@ -48,12 +50,12 @@ if settings.AUTH_MODE.upper() == "OIDC" and settings.OIDC_ISSUER_URL:
 
 class CreateUserRequest(BaseModel):
     username: str
-    password: str = Field(min_length=8)
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH)
     role: str = Field(default="user")
 
 class ChangePasswordRequest(BaseModel):
     current_password: str
-    new_password: str = Field(min_length=8)
+    new_password: str = Field(min_length=MIN_PASSWORD_LENGTH)
 
 class CreateTokenRequest(BaseModel):
     description: str = "Generated API Token"
@@ -156,13 +158,14 @@ async def logout(response: Response):
 
 
 @router.get("/me")
-async def get_me(current_user: User = Depends(get_current_user)):
+async def get_me(current_user: User = Depends(get_user_choosing_password)):
     """Get current logged in user details."""
     return {
         "id": current_user.id,
         "username": current_user.username,
         "role": current_user.role,
         "auth_mode": settings.AUTH_MODE.upper(),
+        "must_change_password": must_change_password(current_user),
         "max_upload_gb": settings.MAX_UPLOAD_GB
     }
 
@@ -170,14 +173,17 @@ async def get_me(current_user: User = Depends(get_current_user)):
 @router.put("/password")
 async def change_password(
     req: ChangePasswordRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_user_choosing_password),
     db: AsyncSession = Depends(get_session)
 ):
     """Change password for the current user."""
     if not current_user.password_hash or not verify_password(req.current_password, current_user.password_hash):
         raise HTTPException(status_code=400, detail="Incorrect current password")
+    if verify_password(req.new_password, current_user.password_hash):
+        raise HTTPException(status_code=400, detail="The new password must be different from the current one")
         
     current_user.password_hash = get_password_hash(req.new_password)
+    current_user.must_change_password = False
     db.add(current_user)
     await db.commit()
     return {"message": "Password updated successfully"}

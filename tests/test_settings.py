@@ -1,6 +1,7 @@
-"""What the app checks before it starts: the key that signs logins, and its Docker secrets."""
+"""What the app checks before it starts: how people log in, the key that signs logins, and its Docker secrets."""
 
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -8,11 +9,18 @@ import sys
 import pytest
 import yaml
 
-from app.core.config import PUBLISHED_SECRET_KEYS, Settings, require_private_signing_key
+from app.core.config import (
+    AUTH_MODES,
+    PUBLISHED_SECRET_KEYS,
+    Settings,
+    check_login_settings,
+    require_private_signing_key,
+)
 from tests.conftest import REPO
 
 GOOD_KEY = secrets.token_hex(16)  # 32 characters, the shortest that is accepted
 CREATE_A_KEY = "openssl rand -hex 32"
+NO_LOGIN = "AUTH_MODE=NONE and publish the port as 127.0.0.1:8000:8000"
 PREPARE_DATABASE = "import asyncio, app.worker; asyncio.run(app.worker.init_db())"
 
 REFUSED_KEYS = {
@@ -30,6 +38,50 @@ def _settings(**values):
     return Settings(_env_file=None, **values)
 
 
+@pytest.mark.parametrize(
+    ("given", "mode"),
+    [
+        *((mode, mode) for mode in AUTH_MODES),
+        ("basic", "BASIC"),
+        ("None", "NONE"),
+        ('"OIDC"', "OIDC"),  # `docker run --env-file` keeps the quotes
+        ("", "BASIC"),
+        (' "" ', "BASIC"),
+    ],
+)
+def test_login_modes(monkeypatch, given, mode):
+    monkeypatch.setenv("AUTH_MODE", given)
+    settings = _settings()
+    assert settings.AUTH_MODE == mode
+    check_login_settings(settings)
+
+
+def test_login_is_on_unless_someone_turns_it_off(monkeypatch):
+    monkeypatch.delenv("AUTH_MODE")
+    assert _settings().AUTH_MODE == "BASIC"
+
+
+@pytest.mark.parametrize("given", ["off", "false", "0", "BASIC,OIDC", "NONE # only me"])
+def test_an_unknown_login_mode_stops_the_app(given):
+    with pytest.raises(SystemExit, match="AUTH_MODE is .* It must be BASIC .*, OIDC .* or NONE"):
+        check_login_settings(_settings(AUTH_MODE=given))
+
+
+@pytest.mark.parametrize("password", ["admin", "seven77"])
+def test_the_first_password_must_be_long_enough(password):
+    with pytest.raises(SystemExit) as stopped:
+        check_login_settings(_settings(AUTH_MODE="BASIC", ADMIN_PASSWORD=password))
+    assert "ADMIN_PASSWORD is shorter than 8 characters" in str(stopped.value)
+    assert password not in str(stopped.value)
+
+    check_login_settings(_settings(AUTH_MODE="NONE", ADMIN_PASSWORD=password))  # it isn't used
+
+
+@pytest.mark.parametrize("password", ["", "eight888"])
+def test_a_first_password_is_optional(password):
+    check_login_settings(_settings(AUTH_MODE="BASIC", ADMIN_PASSWORD=password))
+
+
 @pytest.mark.parametrize("auth_mode", ["BASIC", "oidc"])
 @pytest.mark.parametrize("key", REFUSED_KEYS.values(), ids=REFUSED_KEYS.keys())
 def test_login_needs_a_private_key(auth_mode, key):
@@ -39,6 +91,7 @@ def test_login_needs_a_private_key(auth_mode, key):
     message = str(stopped.value)
     assert "SECRET_KEY" in message
     assert CREATE_A_KEY in message
+    assert NO_LOGIN in message
     assert not key.strip() or key.strip() not in message
 
 
@@ -81,14 +134,34 @@ def test_the_web_app_stops_without_a_private_key(tmp_path):
     assert key not in result.stdout + result.stderr
 
 
-def test_the_web_app_starts_without_a_key_when_login_is_off(tmp_path):
+def test_an_install_that_never_chose_a_login_mode_is_told_what_to_do(tmp_path):
     result = _run("import app.main", tmp_path)
+    assert result.returncode == 1
+    assert "Traceback" not in result.stderr
+    for text in ("login is on (AUTH_MODE=BASIC)", "SECRET_KEY is not set", CREATE_A_KEY, NO_LOGIN):
+        assert text in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("settings", "problem"),
+    [({"AUTH_MODE": "off"}, "AUTH_MODE is OFF"), ({"ADMIN_PASSWORD": "short"}, "ADMIN_PASSWORD is shorter")],
+)
+def test_the_web_app_stops_if_login_is_set_up_wrongly(tmp_path, settings, problem):
+    result = _run("import app.main", tmp_path, SECRET_KEY=GOOD_KEY, **settings)
+    assert result.returncode == 1
+    assert f"The app did not start, because {problem}" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_the_web_app_starts_without_a_key_when_login_is_off(tmp_path):
+    result = _run("import app.main", tmp_path, AUTH_MODE="NONE")
     assert result.returncode == 0, result.stderr
 
 
-def test_the_worker_needs_no_key(tmp_path):
+@pytest.mark.parametrize("auth_mode", ["BASIC", "", "off"])
+def test_the_worker_needs_no_login_settings(tmp_path, auth_mode):
     """It signs nothing, and neither do the migrations it runs in another process."""
-    result = _run(PREPARE_DATABASE, tmp_path, AUTH_MODE="BASIC")
+    result = _run(PREPARE_DATABASE, tmp_path, AUTH_MODE=auth_mode)
     assert result.returncode == 0, result.stderr
 
 
@@ -113,6 +186,67 @@ def test_every_secret_in_the_swarm_example_is_read(tmp_path):
 
     settings = _settings(_secrets_dir=tmp_path).model_dump()
     assert {name: settings.get(name.upper()) for name in names} == {name: f"made-up {name}" for name in names}
+
+
+@pytest.mark.parametrize(
+    ("given", "password"),
+    [('"made-up-password"', "made-up-password"), ("'made up'", "made up"), ('made-up "word"', 'made-up "word"')],
+)
+def test_quotes_around_the_first_password_are_not_part_of_it(monkeypatch, given, password):
+    monkeypatch.setenv("ADMIN_PASSWORD", given)  # `docker run --env-file` keeps them
+    assert _settings().ADMIN_PASSWORD == password
+
+
+def test_the_first_password_can_be_a_secret(tmp_path):
+    (tmp_path / "admin_password").write_text("made-up-password\n", encoding="utf-8")
+    assert _settings(_secrets_dir=tmp_path).ADMIN_PASSWORD == "made-up-password"
+
+
+def _environments(services):
+    """The environment of each service in a Compose file, except the database's."""
+    environments = {name: service["environment"] for name, service in services.items() if name != "db"}
+    return {
+        name: dict(entry.split("=", 1) for entry in values) if isinstance(values, list) else values
+        for name, values in environments.items()
+    }
+
+
+def _documented_setups():
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    texts = {name: (REPO / name).read_text(encoding="utf-8") for name in ("docker-compose.yml", "docker-stack.yml")}
+    texts["README.md"] = re.search(r"```yaml\n(services:.*?)```", readme, re.DOTALL)[1]
+    return {name: _environments(yaml.safe_load(text)["services"]) for name, text in texts.items()}
+
+
+@pytest.mark.parametrize("name", ["docker-compose.yml", "docker-stack.yml", "README.md"])
+def test_every_documented_setup_has_login_on(name):
+    environments = _documented_setups()[name]
+    worker = environments.pop("worker")
+    (web_app,) = environments.values()
+
+    assert web_app["AUTH_MODE"] == "${AUTH_MODE:-BASIC}"
+    assert web_app["ADMIN_PASSWORD"] == "${ADMIN_PASSWORD:-}"
+    assert web_app["TRUSTED_HOSTS"] == "${TRUSTED_HOSTS:-}"
+    # Only the web app needs these. Docker secrets are the better way to give a key to a Swarm service
+    assert worker.keys().isdisjoint({"AUTH_MODE", "SECRET_KEY", "ADMIN_PASSWORD", "TRUSTED_HOSTS"})
+    assert ("SECRET_KEY" in web_app) == (name != "docker-stack.yml")
+
+
+def test_the_example_env_file_has_login_on(monkeypatch):
+    for name in ("AUTH_MODE", "ADMIN_PASSWORD"):
+        monkeypatch.delenv(name)
+    settings = Settings(_env_file=REPO / ".env.example")
+    assert (settings.AUTH_MODE, settings.ADMIN_PASSWORD) == ("BASIC", "")
+
+
+def test_the_example_without_login_can_only_be_reached_from_the_same_computer():
+    """Also the way to turn login off that the message of an app that doesn't start explains."""
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    examples = [block for block in re.findall(r"```\w*\n(.*?)```", readme, re.DOTALL) if "AUTH_MODE=NONE" in block]
+    assert examples
+    for example in examples:
+        assert re.findall(r"-p (\S+)", example) in ([], ["127.0.0.1:8000:8000"])
+    assert any("-p " in example for example in examples)
 
 
 def test_a_secret_wins_over_an_environment_variable(tmp_path, monkeypatch):

@@ -10,15 +10,20 @@ import subprocess
 import sys
 import uuid
 
+import bcrypt
+import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.conftest import POSTGRES_SERVER, REPO, SANDBOX, _temporary_postgres_database
+from tests.support import checked, get_json, log_in
+from tests.test_logging import google, start  # noqa: F401, fixtures
 
 BASELINE = "a85115d10dba"
 ONE_COPY_PER_MESSAGE = "c4f30b2d9f8e"  # the last version where a message could belong to only one user
+NO_MARKED_ACCOUNTS = "e6b74d8f2c5a"  # the last version that let people keep the password "admin"
 TABLES = ("users", "api_tokens", "app_config", "sms", "mms", "mms_parts", "calls")
 
 START = "import asyncio; from app.core.database import init_db; asyncio.run(init_db())"
@@ -71,7 +76,12 @@ class Database:
         return asyncio.run(run())
 
     def contents(self):
-        return {table: self.execute(f"SELECT * FROM {table} ORDER BY id") for table in TABLES}
+        """Everything except which accounts must change their password. Earlier versions don't have that."""
+        columns = {"users": "id, username, password_hash, oidc_sub, role"}
+        return {table: self.execute(f"SELECT {columns.get(table, '*')} FROM {table} ORDER BY id") for table in TABLES}
+
+    def must_change_password(self):
+        return {user for user, marked in self.execute("SELECT id, must_change_password FROM users") if marked}
 
     def drive_marks(self):
         """For each user, whether the app remembers having imported the newest messages and calls from Google Drive."""
@@ -90,6 +100,13 @@ def database():
             yield Database(POSTGRES_SERVER.set(database=name).render_as_string(hide_password=False))
 
 
+def _hash(password):
+    return bcrypt.hashpw(password.encode(), bcrypt.gensalt(4)).decode()
+
+
+DEFAULT_PASSWORD = _hash("admin")
+
+
 def _message(table, message_id, user, message_hash):
     kind = {"sms": "type", "mms": "msg_box"}[table]
     return (
@@ -106,13 +123,17 @@ def _call(call_id, user, call_hash):
 
 
 def _fill(database, *, users=("ada", "ben", "cleo")):
-    """Ada has messages and a call, Ben has only messages, and Cleo's import was skipped as a duplicate."""
+    """Ada has messages and a call, Ben has only messages, and Cleo's import was skipped as a duplicate.
+
+    Ada, the admin, still has the password "admin".
+    """
     picture = "'\\x89504e470d0a1a0a'" if POSTGRES_SERVER else "x'89504e470d0a1a0a'"
     accounts = [
         statement
         for config_id, user in enumerate(users, start=1)
         for statement in (
-            f"INSERT INTO users (id, username, password_hash, role) VALUES ('{user}', '{user}', 'made-up',"
+            "INSERT INTO users (id, username, password_hash, role) VALUES"
+            f" ('{user}', '{user}', '{DEFAULT_PASSWORD if user == 'ada' else 'made-up'}',"
             f" '{'admin' if user == 'ada' else 'user'}')",
             "INSERT INTO app_config (id, user_id, sync_schedule, last_sms_modified, last_calls_modified)"
             f" VALUES ({config_id}, '{user}', 'manual', '2024-03-21T00:00:00.000Z', '2024-03-21T00:00:00.000Z')",
@@ -182,6 +203,8 @@ def test_starting_again_changes_nothing(old_database):
         (ONE_COPY_PER_MESSAGE, "UPDATE app_config"),
         (ONE_COPY_PER_MESSAGE, "DROP INDEX ix_mms"),
         (ONE_COPY_PER_MESSAGE, "CREATE INDEX ix_mms_parts"),
+        (ONE_COPY_PER_MESSAGE, "ALTER TABLE users"),
+        (ONE_COPY_PER_MESSAGE, "UPDATE users"),
     ],
 )
 def test_an_interrupted_upgrade_changes_nothing_and_can_start_again(database, version, last_statement):
@@ -194,6 +217,7 @@ def test_an_interrupted_upgrade_changes_nothing_and_can_start_again(database, ve
         database.execute(_message("sms", 101, "cleo", "a1"))
     database.start_app()
     _assert_each_user_can_have_a_copy(database)
+    assert database.must_change_password() == {"ada"}
 
 
 def test_upgrading_from_before_alembic(database):
@@ -212,6 +236,43 @@ def test_upgrading_from_before_alembic(database):
     assert database.execute("SELECT expires_at FROM api_tokens") == []
     assert database.execute("SELECT DISTINCT notify_on_failure FROM app_config") in ([(True,)], [(1,)])
     _assert_each_user_can_have_a_copy(database)
+    assert database.must_change_password() == {"ada"}
+
+
+@pytest.mark.parametrize("version", [BASELINE, ONE_COPY_PER_MESSAGE, NO_MARKED_ACCOUNTS])
+def test_accounts_that_still_have_the_old_default_password_must_change_it(database, version):
+    _migrate(database, version)
+    others = {"dana": "'admin'", "eve": "NULL", "finn": "''", "gus": f"'{_hash('Admin')}'", "hal": f"'{_hash('admin')}'"}
+    for user, password_hash in others.items():
+        database.execute(
+            f"INSERT INTO users (id, username, password_hash, role) VALUES ('{user}', '{user}', {password_hash}, 'user')"
+        )
+
+    database.start_app()
+    assert database.must_change_password() == {"ada", "hal"}
+
+    # Only the upgrade does this, not every start
+    database.execute("UPDATE users SET must_change_password = false")
+    database.start_app()
+    assert database.must_change_password() == set()
+
+
+@pytest.mark.parametrize("password", ["admin", "made-up-changed-password"])
+def test_logging_in_after_the_upgrade(start, password):  # noqa: F811
+    processes = start(ADMIN_PASSWORD="made-up-unused-password")
+    database = Database(processes.environment["DATABASE_URL"])
+    _migrate(database, ONE_COPY_PER_MESSAGE, users=("ada",))
+    database.execute(f"UPDATE users SET password_hash = '{_hash(password)}'")
+
+    with httpx.Client(base_url=processes.web_app(), timeout=30) as client:
+        assert log_in(client, "ada", "made-up-unused-password").status_code == 400
+        checked(log_in(client, "ada", password))
+        if password == "admin":
+            assert client.get("/api/stats").status_code == 403
+            change = {"current_password": "admin", "new_password": "made-up-new-password"}
+            checked(client.put("/api/user/password", json=change))
+        assert get_json(client, "/api/stats")["total_sms"] == 1
+    assert "First login" not in processes.log
 
 
 def test_a_drive_backup_is_imported_again_only_if_some_of_it_may_have_been_skipped(old_database):

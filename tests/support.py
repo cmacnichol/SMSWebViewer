@@ -5,6 +5,7 @@ import http.server
 import itertools
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -215,6 +216,18 @@ def connect_drive(client: httpx.Client) -> None:
 
 def log_in(client: httpx.Client, username: str, password: str) -> httpx.Response:
     return client.post("/api/user/login", data={"username": username, "password": password})
+
+
+def log_in_as_first_admin(client: httpx.Client, new_password: str = "made-up-own-password") -> None:
+    """Log in to an app that has a process and a database of its own, as `admin`.
+
+    The first time, that takes choosing a new password. Another copy of the app may already have done it.
+    """
+    if log_in(client, "admin", new_password).is_error:
+        first_password = os.environ["ADMIN_PASSWORD"]
+        checked(log_in(client, "admin", first_password))
+        change = {"current_password": first_password, "new_password": new_password}
+        checked(client.put("/api/user/password", json=change))
 
 
 def import_backup(client: httpx.Client, filename: str) -> dict:

@@ -9,20 +9,34 @@ A modern, self-hosted web application that acts as a robust backend data pipelin
 
 ### Docker
 
-Run the latest version directly from the GitHub Container Registry:
+First create the private key that signs logins, and keep it in a file named `.env`. (No `openssl`? See [Signing Key](#signing-key).)
+```bash
+echo "SECRET_KEY=$(openssl rand -hex 32)" >> .env
+```
+Then run the latest version directly from the GitHub Container Registry:
 ```bash
 docker run -d \
   -p 8000:8000 \
+  --env-file .env \
   -v $(pwd)/data:/data \
   --name smsviewer \
   ghcr.io/cmacnichol/smswebviewer:latest
 ```
+After a few seconds, your first password is in the log:
+```bash
+docker logs smsviewer
+```
+Open `http://localhost:8000`, log in as `admin` with that password, and choose your own. If only you use the app, on this computer, you can also [run it without login](#running-without-login).
 
 This runs the web app only. You can upload backups and use **Sync Now**, but **scheduled syncs will not run**, whatever schedule you choose in Settings. They need a second container, the worker, which the Docker Compose setup below includes. To use **Sync Now**, also pass your Google credentials with `-e` (see [Environment Variables](#environment-variables)).
 
 ### Docker Compose
 
-This runs the web app and the worker that carries out scheduled syncs. Create a `docker-compose.yml` file:
+This runs the web app and the worker that carries out scheduled syncs. If you haven't yet, create the private key that signs logins:
+```bash
+echo "SECRET_KEY=$(openssl rand -hex 32)" >> .env
+```
+Create a `docker-compose.yml` file in the same folder:
 ```yaml
 services:
   smsviewer:
@@ -31,17 +45,23 @@ services:
       - "8000:8000"
     volumes:
       - ./data:/data
-    # The worker below reuses these settings. ${...} values can also come from an .env file.
-    environment: &settings
-      DATABASE_URL: sqlite+aiosqlite:////data/smsviewer.db
-      APP_HOST: 0.0.0.0
-      APP_PORT: 8000
-      GCP_CLIENT_ID: ${GCP_CLIENT_ID:-}
-      GCP_CLIENT_SECRET: ${GCP_CLIENT_SECRET:-}
-      OAUTH_REDIRECT_URI: http://localhost:8000/api/auth/callback
-      DEFAULT_COUNTRY_CODE: ${DEFAULT_COUNTRY_CODE:-US}
-      ALLOW_PRIVATE_NOTIFICATION_ADDRESSES: ${ALLOW_PRIVATE_NOTIFICATION_ADDRESSES:-false}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    # ${...} values come from the .env file
+    environment:
+      AUTH_MODE: ${AUTH_MODE:-BASIC}
+      SECRET_KEY: ${SECRET_KEY:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      TRUSTED_HOSTS: ${TRUSTED_HOSTS:-}
+      # The worker below reuses these settings
+      <<: &settings
+        DATABASE_URL: sqlite+aiosqlite:////data/smsviewer.db
+        APP_HOST: 0.0.0.0
+        APP_PORT: 8000
+        GCP_CLIENT_ID: ${GCP_CLIENT_ID:-}
+        GCP_CLIENT_SECRET: ${GCP_CLIENT_SECRET:-}
+        OAUTH_REDIRECT_URI: http://localhost:8000/api/auth/callback
+        DEFAULT_COUNTRY_CODE: ${DEFAULT_COUNTRY_CODE:-US}
+        ALLOW_PRIVATE_NOTIFICATION_ADDRESSES: ${ALLOW_PRIVATE_NOTIFICATION_ADDRESSES:-false}
+        LOG_LEVEL: ${LOG_LEVEL:-INFO}
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import httpx; httpx.get('http://localhost:8000/health').raise_for_status()\""]
       interval: 30s
@@ -72,6 +92,8 @@ services:
     restart: unless-stopped
 ```
 Then run `docker-compose up -d`. The worker starts once the web app is healthy, which can take up to a minute, or longer while a new version upgrades a large database.
+
+Your first password is in the log, which `docker-compose logs smsviewer` shows. Open `http://localhost:8000`, log in as `admin`, and choose your own.
 
 ## Features
 
@@ -145,9 +167,11 @@ You can configure the application by passing environment variables either via an
 - `DEFAULT_COUNTRY_CODE` - The two-letter ISO country code used for normalizing phone numbers (default: `US`). Set it before your first import, and give the web app and the worker the same value. If the value differs or changes later, messages you already have can be stored a second time under a different number.
 - `TZ` - The time zone for sync schedules, such as `Europe/London` or `America/New_York` (default: `UTC`). Set it on the worker. With the default, "Daily at 2 AM" means 2 AM UTC.
 - `ALLOW_PRIVATE_NOTIFICATION_ADDRESSES` - Set to `true` to let notifications go to services on your own network (default: `false`). Set it on both the web app and the worker. See [Notifications](#notifications).
-- `LOG_LEVEL` - How much the web app and the worker write to their logs: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, from most to least (default: `INFO`). Set it on both. They won't start with any other value. `DEBUG` only adds what the worker's scheduler is doing. At every level, messages, passwords, tokens and notification addresses are left out, but phone numbers and user names are not.
-- `AUTH_MODE` - Set to `BASIC` to enable password-based user authentication, or `NONE` to disable auth (default: `NONE`).
+- `LOG_LEVEL` - How much the web app and the worker write to their logs: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, from most to least (default: `INFO`). Set it on both. They won't start with any other value. `DEBUG` only adds what the worker's scheduler is doing. At every level, messages, passwords, tokens and notification addresses are left out, but phone numbers and user names are not. The only password that is ever shown is the random one for your [first login](#first-login).
+- `AUTH_MODE` - How people log in: `BASIC` with a password, `OIDC` with an OpenID Connect service, or `NONE` for no login (default: `BASIC`). The web app won't start with any other value. Read [Running Without Login](#running-without-login) before you choose `NONE`.
 - `SECRET_KEY` - The private key that signs logins. Required unless `AUTH_MODE` is `NONE`. See [Signing Key](#signing-key).
+- `ADMIN_PASSWORD` - The first password of the user `admin`, at least 8 characters (default: a random one, shown in the log). See [First Login](#first-login).
+- `TRUSTED_HOSTS` - The host names at which the app answers without login, separated by commas (default: `localhost,127.0.0.1,[::1]`). Only used if `AUTH_MODE` is `NONE`. See [Running Without Login](#running-without-login).
 
 ### Signing Key
 
@@ -161,18 +185,57 @@ If you don't have `openssl`, Docker can create one:
 ```bash
 docker run --rm python:3.11-slim python -c "import secrets; print(secrets.token_hex(32))"
 ```
-Add `AUTH_MODE=BASIC` and `SECRET_KEY=<your key>` to your `.env` file, and check that the web app in your `docker-compose.yml` is given both. The worker doesn't need them.
+Add `SECRET_KEY=<your key>` to your `.env` file, and check that the web app in your `docker-compose.yml` is given it. The worker doesn't need it.
 ```yaml
-      AUTH_MODE: ${AUTH_MODE:-NONE}
       SECRET_KEY: ${SECRET_KEY:-}
 ```
 Keep the same key from then on. Changing it logs everyone out.
 
-The first time, log in as `admin` with the password `admin`. Then click **Change Password** in the menu and choose your own.
+### First Login
+
+A new install has one user, `admin`. When the web app starts for the first time, it makes a random password for `admin` and shows it once, in its log. To choose the first password yourself, set `ADMIN_PASSWORD` before that. It does nothing once `admin` has a password.
+
+Either way, the app asks for a new password when you first log in with it. Until then, this user can't do anything else.
+
+In versions before 2.0, the first password was always `admin`. If yours still is, log in with it once more. The app then asks for a new one, and your API tokens don't work until you have chosen it.
+
+If you lost the first password before you could log in, make the app forget it. When it starts again, it makes a new one and shows it after a few seconds:
+```bash
+docker exec smsviewer python -c "import sqlite3; db = sqlite3.connect('/data/smsviewer.db'); db.execute('UPDATE users SET password_hash = NULL WHERE must_change_password'); db.commit()"
+docker restart smsviewer
+docker logs smsviewer
+```
+If you use the Docker Compose example above, write `docker-compose` instead of `docker` in these commands. With PostgreSQL, run the `UPDATE` statement in your database instead of the first command.
+
+### Running Without Login
+
+With `AUTH_MODE=NONE`, **anyone who can reach the app can read and change everything in it**. Choose this only if you are the only one who uses the app, and only on the computer it runs on. If you also open it on your phone or another computer, or if others use this computer, keep login on.
+
+Publish the port on `127.0.0.1` only, so that no other computer can reach the app:
+```bash
+docker run -d \
+  -p 127.0.0.1:8000:8000 \
+  -e AUTH_MODE=NONE \
+  -v $(pwd)/data:/data \
+  --name smsviewer \
+  ghcr.io/cmacnichol/smswebviewer:latest
+```
+With Docker Compose, set `AUTH_MODE=NONE` in your `.env` file. In your `docker-compose.yml`, change the port to `"127.0.0.1:8000:8000"`, and check that the web app is given the setting:
+```yaml
+      AUTH_MODE: ${AUTH_MODE:-BASIC}
+```
+
+In this mode, the app refuses requests from other websites, because a page you open could otherwise read or change your messages. It also answers only at the host names in `TRUSTED_HOSTS`. If you use another name, for example because a reverse proxy in front of the app does the login, add that name to the list:
+```bash
+TRUSTED_HOSTS=localhost,127.0.0.1,[::1],sms.example.com
+```
+The proxy must pass on the `Host` header as the browser sent it, including the port. `TRUSTED_HOSTS` doesn't keep other people out, because a program can claim to use any name. Only the published address, the proxy or a firewall can.
+
+If you turn login on later, `admin` gets its first password then.
 
 ### Docker Secrets
 
-Private settings can also come from [Docker secrets](https://docs.docker.com/engine/swarm/secrets/) named after them: `secret_key`, `database_url`, `gcp_client_id`, `gcp_client_secret`, `oidc_client_id` and `oidc_client_secret`. If a setting is given both ways, the secret is used.
+Private settings can also come from [Docker secrets](https://docs.docker.com/engine/swarm/secrets/) named after them: `secret_key`, `admin_password`, `database_url`, `gcp_client_id`, `gcp_client_secret`, `oidc_client_id` and `oidc_client_secret`. If a setting is given both ways, the secret is used.
 
 The app won't start if a secret can't be read. It runs as `appuser`, so if you mount your own files in `/run/secrets`, that user must be able to read them.
 
@@ -181,9 +244,12 @@ The app won't start if a secret can't be read. It runs as `appuser`, so if you m
 The easiest way to run SMS Web Viewer locally is using Docker Compose.
 
 ```bash
+cp .env.example .env
+echo "SECRET_KEY=$(openssl rand -hex 32)" >> .env
 docker-compose up -d --build
+docker logs smsviewer
 ```
-This starts the web app and the worker that runs scheduled syncs. The application will be available at `http://localhost:8000`. By default, it uses a local SQLite database stored in `./data/smsviewer.db`.
+This starts the web app and the worker that runs scheduled syncs, and shows the log with your [first password](#first-login). The application will be available at `http://localhost:8000`. By default, it uses a local SQLite database stored in `./data/smsviewer.db`.
 
 ## Installation (Docker Swarm / Production)
 
@@ -217,6 +283,12 @@ A `docker-stack.yml` is provided in the repository.
    docker stack deploy -c docker-stack.yml smsviewer
    ```
 
+4. **Log in** as `admin` with your [first password](#first-login). Only one copy of the web app makes it, so look in the logs of all of them:
+   ```bash
+   docker service logs smsviewer_web 2>&1 | grep "First login"
+   ```
+   To choose it yourself, also create a secret named `admin_password` before you deploy, and add it to `docker-stack.yml` in the two places where `secret_key` is listed for the web app and at the end.
+
 > **Note on External Databases**: The `docker-stack.yml` includes an optional PostgreSQL `db` service. If you are using a managed database (like AWS RDS), simply comment out the `db` service in `docker-stack.yml` and point your `database_url` secret to the external instance.
 
 ## Container Healthchecks
@@ -230,7 +302,7 @@ When running SMS Web Viewer in a production environment (like Docker Swarm), the
 
 ## Usage Instructions
 
-1. Access the web interface at `http://localhost:8000`.
+1. Access the web interface at `http://localhost:8000` and log in.
 2. Click the **Settings** gear icon in the top right.
 3. Click **Connect Google Drive** and authorize the app. (If you see an "unverified app" warning, click Advanced -> Go to SMS Web Viewer).
 4. Once connected, reopen Settings and select your Sync Folder from the dropdown.
@@ -281,7 +353,7 @@ A new token lasts 90 days, unless you choose 30 days, 1 year or **Never expires*
 
 A token reads only your own messages. Admins can also create a **global token**, with which an AI assistant can read the messages and calls of every user. In the web API, a global token reads only the admin's own.
 
-With `AUTH_MODE=NONE`, anyone who can reach the web API can do everything, with or without a token. Only MCP asks for one.
+If you [run the app without login](#running-without-login), anyone who can reach the web API can do everything, with or without a token. Only MCP asks for one.
 
 ## Testing the MCP Server
 
@@ -338,6 +410,8 @@ If your AI Client supports **SSE (Server-Sent Events)** natively (such as the of
 - **Transport Type:** `SSE`
 - **URL:** `http://192.168.1.100:8000/mcp/sse`
 - **Headers:** `Authorization: Bearer mcp_xxxxxx`
+
+If you [run the app without login](#running-without-login), it only answers at this address if you add `192.168.1.100` to `TRUSTED_HOSTS`.
 
 The web API and MCP accept the same tokens. A token is refused once it expires, is revoked, or its user is deleted. MCP messages sent with it are refused at once, and its open connections end within about 5 seconds. A connection accepts messages only with the token that opened it.
 

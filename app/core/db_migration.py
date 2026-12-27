@@ -1,10 +1,11 @@
 import logging
+import secrets
 import uuid
 import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import Connection, text
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from app.core.config import get_settings
 from app.core.security import get_password_hash
 
@@ -145,29 +146,21 @@ async def run_multi_tenant_migration(conn: AsyncConnection):
     tables_to_migrate = ["sms", "mms", "calls", "app_config"]
 
     # Check if users table has an admin user
-    res = await conn.execute(text("SELECT id, password_hash FROM users WHERE role = 'admin' LIMIT 1"))
+    res = await conn.execute(text("SELECT id FROM users WHERE role = 'admin' LIMIT 1"))
     admin_row = res.fetchone()
-    
-    default_password = get_password_hash("admin")
     
     if not admin_row:
         logger.info("No admin user found. Generating Default Admin user...")
         admin_id = str(uuid.uuid4())
         
+        # Without a password, nobody can log in as this user yet. See give_admin_a_password()
         await conn.execute(
-            text("INSERT INTO users (id, username, password_hash, role) VALUES (:id, :username, :password_hash, :role)"),
-            {"id": admin_id, "username": "admin", "password_hash": default_password, "role": "admin"}
+            text("INSERT INTO users (id, username, role) VALUES (:id, :username, :role)"),
+            {"id": admin_id, "username": "admin", "role": "admin"}
         )
-        logger.info(f"Created Default Admin user with ID {admin_id}. The README says how to log in the first time.")
+        logger.info(f"Created Default Admin user with ID {admin_id}.")
     else:
         admin_id = admin_row[0]
-        if not admin_row[1]:
-            # Admin exists but has no password hash (legacy migration)
-            await conn.execute(
-                text("UPDATE users SET password_hash = :password_hash WHERE id = :id"),
-                {"password_hash": default_password, "id": admin_id}
-            )
-            logger.info("Gave the existing Default Admin user the default password, which is in the README.")
         
     # Always try to update legacy records (any records missing a user_id)
     # This ensures that if the admin user was created but records weren't migrated, they will be now.
@@ -177,3 +170,29 @@ async def run_multi_tenant_migration(conn: AsyncConnection):
             {"admin_id": admin_id}
         )
     logger.info("Migrated all unassigned legacy records to Default Admin.")
+
+
+async def give_admin_a_password(engine: AsyncEngine) -> None:
+    """Give an admin who has no password their first one. They must choose another when they log in with it.
+
+    Only the web app calls this, and only if people log in with a password. The worker's log is not where
+    anyone would look for it, and with login off it would be forgotten by the time it is needed.
+    """
+    configured = get_settings().ADMIN_PASSWORD
+    without_password = "role = 'admin' AND password_hash IS NULL"
+    async with engine.begin() as conn:
+        names = (await conn.scalars(text(f"SELECT username FROM users WHERE {without_password}"))).all()
+        if not names:
+            return
+        password = configured or secrets.token_hex(8)
+        await conn.execute(
+            text(f"UPDATE users SET password_hash = :hash, must_change_password = :yes WHERE {without_password}"),
+            {"hash": get_password_hash(password), "yes": True},
+        )
+
+    log_in = f"First login: use the name {' or '.join(names)} and"
+    if configured:
+        logger.info(f"{log_in} the password in ADMIN_PASSWORD.")
+    else:
+        # At the highest level, because it is never shown again and must not depend on LOG_LEVEL
+        logger.critical(f"{log_in} this password, which is shown only once: {password}")
