@@ -103,7 +103,7 @@ Your first password is in the log, which `docker-compose logs smsviewer` shows. 
 - **Global Full-Text Search** - Instantly search for keywords across all your contacts and conversations simultaneously. Clicking any search result instantly jumps you directly to its original context in the chat thread.
 - **Manual XML Imports** - Easily upload XML files directly from the web interface if you don't want to use Google Drive sync.
 - **Photos, Videos, and Audio** - Common types show right inside the conversation. Any other attachment downloads as a file and never opens as a page in the app, because a backup can contain files that other people sent you.
-- **Export Capabilities** - Export conversations to CSV, JSON, or beautifully formatted PDFs. In a CSV, text that a spreadsheet could run as a formula, including any phone number that starts with `+`, has an apostrophe (`'`) in front.
+- **Export Capabilities** - [Export conversations](#exports) to CSV, JSON, or beautifully formatted PDFs.
 - **Multi-User Management** - Support for multiple users with configurable permission levels, role-based access control, and password authentication (can be disabled via `AUTH_MODE=NONE`).
 - **AI-Ready (MCP Enabled)** - Built with an integrated Model Context Protocol (FastMCP) server to expose your database to external AI agents securely. Generate personal [API tokens](#api-tokens) directly from the UI, which can only read messages and start a sync.
 - **Full Privacy** - No telemetry. Operates entirely on your local machine using your own Google API credentials.
@@ -314,6 +314,32 @@ Scheduled syncs are paused while Google Drive isn't connected, because your Goog
 Each user has one import at a time, which is either a sync or an upload. While it runs, the page shows how far it is, **Sync Now** and **Upload XML** tell you to wait, and a scheduled sync skips its turn. Others can go on using the app, and import their own backups.
 
 If the app or the worker is restarted or updated during a sync, the page says that the sync was interrupted. Click **Sync Now** or wait for the next scheduled sync. If it happens during an upload, upload the file again. In both cases, the messages that were already saved stay, and nothing is missed or stored twice.
+
+## Exports
+
+The **Export** menu above a conversation saves the whole conversation.
+
+**CSV** is for spreadsheets. In every region, a double-click opens it in Excel with one value in each cell. That takes a special format: although its name ends in `.csv`, the file has tabs between the values, and its text is UTF-16 with a byte order mark. This Python script reads it:
+```python
+import csv
+
+with open("conversation.csv", encoding="utf-16", newline="") as file:
+    for row in csv.DictReader(file, delimiter="\t"):
+        print(row["Date"], row["Type"], row["Message"])
+```
+- `Type` is `Received`, `Sent`, `Draft`, `Failed`, `Not sent` (the message was still waiting to be sent) or `Unknown status`.
+- Text that a spreadsheet could run as a formula, including any phone number that starts with `+`, has an apostrophe (`'`) in front.
+- A message with more than 32,757 characters doesn't fit into one cell. The rest of it is in the columns after `Message`.
+
+**JSON** is for other programs. Each message has these fields:
+- `timestamp` is the exact time in UTC, in ISO 8601 format with milliseconds, such as `2024-03-15T12:00:00.000Z`. It is `null` if the backup has an impossible date.
+- `date` is the time as your phone wrote it, in its own time zone and language.
+- `type` is Android's number: 1 for received, 2 for sent, 3 for a draft, 4 for waiting to be sent, 5 for failed, and 6 for a text in the queue.
+- `name`, `phone`, `source` (`sms` or `mms`) and `body`, which is the text.
+
+**PDF** is for reading and printing. Its font only has the letters of Western European languages, so emoji and other letters are replaced by `[?]`. The other formats keep them.
+
+**Media (ZIP)** has the photos, videos and other attachments.
 
 ## Notifications
 

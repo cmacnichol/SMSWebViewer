@@ -78,8 +78,8 @@ def test_a_search_result_opens_its_conversation(page, action):
 def test_a_search_result_can_have_any_address(page):
     """Backups can have names for addresses, although importing turns them into numbers today (#59)."""
     address = "Bob's \"Pizza\" <b>&"
-    message = {"id": 1, "source": "sms", "type": 1, "body": "Hello", "date_ms": 1, "normalized_address": address}
-    _answer(page, "/api/search/global?*", [message])
+    message = {"id": 1, "source": "sms", "type": 1, "status": "Received", "body": "Hello", "date_ms": 1}
+    _answer(page, "/api/search/global?*", [message | {"normalized_address": address}])
     _open(page)
     _search_everywhere(page, "Hello")
 
@@ -199,8 +199,8 @@ def test_csv_export(page):
     _open_conversation(page)
     with page.expect_download() as download:
         page.locator("#export-csv").click()
-    with open(download.value.path(), encoding="utf-8-sig", newline="") as file:
-        _, row = csv.reader(file)
+    with open(download.value.path(), encoding="utf-16", newline="") as file:
+        _, row = csv.reader(file, delimiter="\t")
     assert row == [MARKUP, f"'{ADA}", MARKUP, "Received", "SMS", MARKUP]
 
 

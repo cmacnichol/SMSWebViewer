@@ -1,0 +1,95 @@
+"""The PDF export has every line of the conversation.
+
+The PDF library comes from another site, which is out of reach here, so a small stand-in records where each line goes.
+"""
+
+import pytest
+
+from tests.support import ADA
+from tests.test_switching_conversations import MESSAGES, _import, _open, _text, conversations  # noqa: F401
+
+BOTTOM = 290  # in mm, on paper that is 297 mm high
+LINE_WIDTH = 90  # characters
+
+PDF_STAND_IN = """
+    window.pdf = [[]];
+    window.jspdf = { jsPDF: class {
+        setFontSize() {}
+        setTextColor() {}
+        addPage() { pdf.push([]); }
+        splitTextToSize(text) { return text.split('\\n').flatMap(line => line.match(/.{1,WIDTH}/g) || ['']); }
+        text(text, x, y) { pdf.at(-1).push([text, y]); }
+        save() {}
+    } };
+""".replace("WIDTH", str(LINE_WIDTH))
+
+
+def _export(page, name):
+    """The pages of the PDF, each a list of lines with their height."""
+    page.add_init_script(PDF_STAND_IN)
+    page.goto("/static/index.html")
+    _open(page, name)
+    page.locator(".message-row").first.wait_for()
+    page.locator("#export-pdf").dispatch_event("click")
+    return page.evaluate("pdf")
+
+
+def _import_messages(admin, bodies, **more):
+    _import(admin, "sms", [_text(ADA, body, 200 + n) | {"contact_name": "Ada"} | more for n, body in enumerate(bodies)])
+
+
+def test_a_message_longer_than_a_page(page, admin):
+    lines = [f"Line {n:03}" for n in range(200)]
+    word = "o" * LINE_WIDTH * 70  # without any place to break it
+    _import_messages(admin, ["\n".join(lines), word, "The end"])
+    pages = _export(page, "Ada")
+
+    text = [line for page in pages for line, _ in page]
+    first = text.index("Line 000")
+    assert text[first : first + 200] == lines
+    assert text.count("o" * LINE_WIDTH) == 70
+    assert text[-1] == "The end"
+    assert all(0 < height <= BOTTOM for page in pages for _, height in page)
+
+
+def test_lines_do_not_overlap(page, admin):
+    _import_messages(admin, ["\n".join(["line"] * n) for n in range(1, 60)])
+    for lines in _export(page, "Ada"):
+        heights = [height for _, height in lines]
+        assert all(below - above >= 6 for above, below in zip(heights, heights[1:]))
+
+
+@pytest.mark.parametrize("extra_lines", range(1, 7))
+def test_a_heading_is_never_alone_at_the_bottom(page, admin, extra_lines):
+    """These messages have different lengths, so that the end of a page comes at any place in one."""
+    _import_messages(admin, ["\n".join(["line"] * (extra_lines + n % 7)) for n in range(80)])
+    pages = _export(page, "Ada")
+    headings = 0
+    for lines in pages:
+        assert "Received (" not in lines[-1][0]
+        headings += sum("Received (" in line for line, _ in lines)
+    assert headings == len(MESSAGES["Ada"]) + 80
+    assert len(pages) > 5
+
+
+def test_characters_that_the_font_does_not_have(page, admin):
+    """Only they are replaced. In the library they would spoil the whole line, and a tab would make it too long."""
+    body = "Tacos 🌮👨‍👩‍👧 at 8\u202fPM, “déjà vu”… 5 €\ttab\nжук a\u00a0b"
+    _import_messages(admin, [body], readable_date="Mar 15, 2024 12:00:00\u202fPM", contact_name="Ada 🌮")
+    text = [line for page in _export(page, "Ada") for line, _ in page]
+    assert text[-3:] == [
+        f"{len(MESSAGES['Ada']) + 1}. Received (Mar 15, 2024 12:00:00 PM)",
+        "Tacos [?] at 8 PM, “déjà vu”… 5 €        tab",
+        "[?] a b",
+    ]
+
+
+def test_drafts_are_not_called_sent(page, admin):
+    more = {"contact_name": "Ada", "readable_date": "today"}
+    _import(admin, "sms", [_text(ADA, "Hello", 200 + n) | more | {"type": kind} for n, kind in enumerate("23569")])
+    text = [line for page in _export(page, "Ada") for line, _ in page][-10:]
+    number = len(MESSAGES["Ada"])
+    assert text[::2] == [
+        f"{number + n}. {status} (today)"
+        for n, status in enumerate(["Sent", "Draft", "Failed", "Not sent", "Unknown status"], start=1)
+    ]

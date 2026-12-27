@@ -8,6 +8,7 @@ import zipfile
 import shutil
 import tempfile
 import os
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import quote
 
@@ -27,6 +28,7 @@ from app.models.call import Call
 from app.models.mms import MMS, MMSPart
 from app.models.sms import SMS
 from app.services import attachments
+from app.services.message_status import message_status
 from app.services.pipeline import (
     describe_failed_upload,
     get_sync_status,
@@ -79,6 +81,7 @@ class MessageResponse(BaseModel):
     id: int
     source: str  # "sms" or "mms"
     type: int
+    status: str  # the type in words, see message_status()
     body: Optional[str] = None
     readable_date: Optional[str] = None
     date_ms: int
@@ -205,7 +208,7 @@ async def get_conversation(
     for s in sms_results:
         messages.append(
             MessageResponse(
-                id=s.id, source="sms", type=s.type, body=s.body,
+                id=s.id, source="sms", type=s.type, status=message_status(s.type), body=s.body,
                 readable_date=s.readable_date, date_ms=s.date_ms,
                 contact_name=s.contact_name, normalized_address=s.normalized_address,
                 has_media=False,
@@ -214,7 +217,7 @@ async def get_conversation(
     for m in mms_results:
         messages.append(
             MessageResponse(
-                id=m.id, source="mms", type=m.msg_box, body=m.body,
+                id=m.id, source="mms", type=m.msg_box, status=message_status(m.msg_box), body=m.body,
                 readable_date=m.readable_date, date_ms=m.date_ms,
                 contact_name=m.contact_name, normalized_address=m.normalized_address,
                 has_media=bool(m.parts),
@@ -258,7 +261,7 @@ async def global_search(
     for s in sms_results:
         messages.append(
             MessageResponse(
-                id=s.id, source="sms", type=s.type, body=s.body,
+                id=s.id, source="sms", type=s.type, status=message_status(s.type), body=s.body,
                 readable_date=s.readable_date, date_ms=s.date_ms,
                 contact_name=s.contact_name, normalized_address=s.normalized_address,
                 has_media=False,
@@ -267,7 +270,7 @@ async def global_search(
     for m in mms_results:
         messages.append(
             MessageResponse(
-                id=m.id, source="mms", type=m.msg_box, body=m.body,
+                id=m.id, source="mms", type=m.msg_box, status=message_status(m.msg_box), body=m.body,
                 readable_date=m.readable_date, date_ms=m.date_ms,
                 contact_name=m.contact_name, normalized_address=m.normalized_address,
                 has_media=bool(m.parts),
@@ -348,12 +351,23 @@ async def get_mms_media(
     return Response(content=part.data, media_type=display_type or "application/octet-stream", headers=headers)
 
 
-def _csv_cell(text: Optional[str]) -> Optional[str]:
-    """Keep spreadsheets from running a cell as a formula, by putting an apostrophe in front.
+# Excel starts a new row in the middle of a cell with more than 32758 UTF-16 units. One is for the apostrophe.
+CSV_CELL_LENGTH = 32757
 
-    Phone numbers start with "+" and get one too. Without it Excel shows them as 1.42E+10.
+
+def _csv_cells(text: Optional[str]) -> list[str]:
+    """The text as one cell, or as several if it is longer than a cell in Excel can be.
+
+    An apostrophe in front keeps spreadsheets from running a cell as a formula. Phone numbers start with "+" and
+    get one too. Without it Excel shows them as 1.42E+10.
     """
-    return f"'{text}" if text and text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
+    cells, rest = [], text or ""
+    while rest or not cells:
+        # Leaves out the last character if only half of it fits, as can happen with an emoji
+        cell = rest[:CSV_CELL_LENGTH].encode("utf-16-le")[: CSV_CELL_LENGTH * 2].decode("utf-16-le", "ignore")
+        rest = rest[len(cell) :]
+        cells.append(f"'{cell}" if cell.startswith(("=", "+", "-", "@", "\t", "\r")) else cell)
+    return cells
 
 
 @router.get("/export/csv/{normalized_address}")
@@ -385,7 +399,7 @@ async def export_csv(
             "name": msg.contact_name or "Unknown",
             "phone": normalized_address,
             "date": msg.readable_date,
-            "type": "Received" if msg.type == 1 else "Sent",
+            "type": message_status(msg.type),
             "message": msg.body or "",
             "source": "SMS",
         })
@@ -395,27 +409,38 @@ async def export_csv(
             "name": msg.contact_name or "Unknown",
             "phone": normalized_address,
             "date": msg.readable_date,
-            "type": "Received" if msg.msg_box == 1 else "Sent",
+            "type": message_status(msg.msg_box),
             "message": msg.body or "[Media]",
             "source": "MMS",
         })
     rows.sort(key=lambda r: r["date_ms"])
 
     output = io.StringIO()
-    # Quoted, or a spreadsheet that also splits at semicolons or tabs could start a formula inside a message
-    writer = csv.writer(output, quoting=csv.QUOTE_ALL)
+    # Quoted, or a spreadsheet that also splits at commas or semicolons could start a formula inside a message
+    writer = csv.writer(output, delimiter="\t", quoting=csv.QUOTE_ALL)
     writer.writerow(["Name", "Phone", "Date", "Type", "Source", "Message"])
     for row in rows:
-        cells = [row["name"], row["phone"], row["date"], row["type"], row["source"], row["message"]]
-        writer.writerow([_csv_cell(cell) for cell in cells])
+        cells = [row["name"], row["phone"], row["date"], row["type"], row["source"]]
+        # The rest of a very long message goes into the columns after it
+        writer.writerow([*(_csv_cells(cell)[0] for cell in cells), *_csv_cells(row["message"])])
 
     logger.info(f"User {current_user.username} initiated CSV export for contact {normalized_address}")
 
     return Response(
-        # Excel needs the byte order mark that utf-8-sig adds, or it garbles emoji and accents
-        content=output.getvalue().encode("utf-8-sig"), media_type="text/csv",
+        # Excel splits UTF-8 at commas in some regions and at semicolons in others. This it splits at tabs in all of
+        # them, but only in this byte order and with the byte order mark (U+FEFF)
+        content=f"\ufeff{output.getvalue()}".encode("utf-16-le"), media_type="text/csv; charset=utf-16",
         headers={"Content-Disposition": f'attachment; filename="conversation_{normalized_address}.csv"'},
     )
+
+
+def _iso_time(date_ms: int) -> Optional[str]:
+    """The time in UTC, such as 2024-03-15T12:00:00.000Z, or None if the backup has a date that can't be real."""
+    try:
+        time = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=date_ms)
+    except OverflowError:
+        return None
+    return time.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 @router.get("/export/json/{normalized_address}")
@@ -446,6 +471,7 @@ async def export_json(
             "name": msg.contact_name,
             "phone": normalized_address,
             "date": msg.readable_date,
+            "timestamp": _iso_time(msg.date_ms),
             "type": msg.type,
             "source": "sms",
             "body": msg.body,
@@ -456,6 +482,7 @@ async def export_json(
             "name": msg.contact_name,
             "phone": normalized_address,
             "date": msg.readable_date,
+            "timestamp": _iso_time(msg.date_ms),
             "type": msg.msg_box,
             "source": "mms",
             "body": msg.body,
