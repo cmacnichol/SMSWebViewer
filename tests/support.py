@@ -41,9 +41,8 @@ class LiveApp:
 
     def __init__(self, app, on_stop):
         # log_config=None keeps the server's log lines in pytest's failure output
-        self._server = uvicorn.Server(
-            uvicorn.Config(app, host="127.0.0.1", port=0, ws="none", log_config=None, timeout_graceful_shutdown=0)
-        )
+        options = {"ws": "none", "log_config": None, "timeout_graceful_shutdown": 0, "proxy_headers": False}
+        self._server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, **options))
         self._on_stop = on_stop
         self._thread = threading.Thread(target=lambda: asyncio.run(self._serve()), daemon=True)
 

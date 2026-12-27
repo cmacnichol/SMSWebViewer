@@ -77,7 +77,7 @@ os.environ.update(
 
 # The app looks for `.env` in the working directory when imported
 with contextlib.chdir(SANDBOX):
-    from app.core import security
+    from app.core import login_limits, security
     from app.core.database import engine
     from app.core.db_migration import run_multi_tenant_migration
     from app.main import app
@@ -148,6 +148,8 @@ async def _reset_database():
 def new_client(live_app):
     """Call it to get a separate browser session, starting from an empty database in each test."""
     live_app.run(_reset_database())
+    login_limits.addresses.clear()
+    login_limits.accounts.clear()
     with contextlib.ExitStack() as clients:
         yield lambda: clients.enter_context(httpx.Client(base_url=live_app.url, timeout=30))
 

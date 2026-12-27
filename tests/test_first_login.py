@@ -156,7 +156,7 @@ def _change_password(client, current="admin", new=NEW_PASSWORD):
 
 
 NEEDS_NO_ACCOUNT = {"/", "/health", "/api/user/login", "/api/user/logout", "/api/user/oidc/login", "/api/user/oidc/callback"}
-ALLOWED_WHEN_MARKED = {"/api/user/me", "/api/user/password"}
+ALLOWED_WHEN_MARKED = {"/api/user/me", "/api/user/password", "/api/user/logout-everywhere"}
 ROUTES = [
     (method, route.path)
     for route in iter_route_contexts(app.routes)

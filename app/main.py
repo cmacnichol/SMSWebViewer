@@ -12,7 +12,6 @@ from fastapi import Depends, FastAPI
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.api.routes import router as main_router
 from app.api.auth import router as gdrive_auth_router
@@ -22,6 +21,7 @@ from app.core.config import check_login_settings, get_settings, require_private_
 from app.core.database import init_db
 from app.core.mcp_server import mcp
 from app.core.no_login import NoLoginGuard
+from app.core.proxies import TrustedProxies, trusted_networks
 from app.core.request_limits import RequestSizeLimit
 
 logger = logging.getLogger(__name__)
@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 # Checked here because only the web app signs and verifies logins. The worker doesn't need these settings.
 check_login_settings(get_settings())
 require_private_signing_key(get_settings())
+trusted_networks(get_settings().TRUSTED_PROXIES)
 
 
 @asynccontextmanager
@@ -68,7 +69,7 @@ app = FastAPI(
 
 app.add_middleware(RequestSizeLimit)
 app.add_middleware(NoLoginGuard)
-app.add_middleware(ProxyHeadersMiddleware, trusted_hosts="*")
+app.add_middleware(TrustedProxies)
 
 # API routes
 app.include_router(main_router)
