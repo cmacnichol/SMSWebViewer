@@ -228,9 +228,20 @@ def test_every_documented_setup_has_login_on(name):
     assert web_app["ADMIN_PASSWORD"] == "${ADMIN_PASSWORD:-}"
     assert web_app["TRUSTED_HOSTS"] == "${TRUSTED_HOSTS:-}"
     assert web_app["TRUSTED_PROXIES"] == "${TRUSTED_PROXIES:-}"
-    # Only the web app needs these. Docker secrets are the better way to give a key to a Swarm service
-    assert worker.keys().isdisjoint({"AUTH_MODE", "SECRET_KEY", "ADMIN_PASSWORD", "TRUSTED_HOSTS", "TRUSTED_PROXIES"})
-    assert ("SECRET_KEY" in web_app) == (name != "docker-stack.yml")
+    # Only the web app needs these
+    assert worker.keys().isdisjoint({"AUTH_MODE", "ADMIN_PASSWORD", "TRUSTED_HOSTS", "TRUSTED_PROXIES"})
+    # Both need the key. In a Swarm, it is a Docker secret, see test_every_secret_in_the_swarm_example_is_read
+    key = None if name == "docker-stack.yml" else "${SECRET_KEY:-}"
+    assert web_app.get("SECRET_KEY") == worker.get("SECRET_KEY") == key
+
+
+@pytest.mark.parametrize("name", ["docker-compose.yml", "docker-stack.yml"])
+def test_the_address_that_google_sends_people_back_to_can_be_changed(name):
+    environments = _documented_setups()[name]
+    environments.pop("worker")
+    (web_app,) = environments.values()
+    default = Settings.model_fields["OAUTH_REDIRECT_URI"].default
+    assert web_app["OAUTH_REDIRECT_URI"] == f"${{OAUTH_REDIRECT_URI:-{default}}}"
 
 
 def test_the_example_env_file_has_login_on(monkeypatch):

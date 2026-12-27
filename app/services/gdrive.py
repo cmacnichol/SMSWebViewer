@@ -12,9 +12,11 @@ import ssl
 import tempfile
 import time
 from typing import Any, BinaryIO
+from urllib.parse import urlencode
 
 import httplib2
 from google.auth.exceptions import RefreshError, TransportError
+from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -23,6 +25,7 @@ from sqlalchemy import select, update
 
 from app.core.config import get_settings
 from app.core.database import async_session_maker
+from app.core.encryption import NoSecretKey, OtherSecretKey, decrypt, encrypt
 from app.models.config import AppConfig
 from app.services.notifier import notify_in_background
 
@@ -33,6 +36,18 @@ SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
 NOT_CONNECTED = "Google Drive isn't connected. Connect it in Settings."
 LOGIN_EXPIRED = "Your Google login has expired or was withdrawn. Reconnect Google Drive in Settings."
 NO_FOLDER = "No Google Drive folder is chosen. Choose one in Settings."
+# {} is what secret_key_problem() says. Either the web app or the worker can have the problem, and the page shows both
+NO_KEY = (
+    "The saved Google Drive connection can't be used, because SECRET_KEY {}. The web app and the worker, which runs "
+    "scheduled syncs, both need the same private SECRET_KEY. Set it for both and start them again. Then the connection "
+    "works again. The README explains how to create a key."
+)
+OTHER_KEY = (
+    "The saved Google Drive connection can't be read, because SECRET_KEY has changed. Reconnect Google Drive in "
+    "Settings. If only scheduled syncs fail, give the worker the same SECRET_KEY as the web app instead."
+)
+
+REVOKE_SECONDS = 10
 
 NO_CONNECTION = (
     TransportError,
@@ -87,6 +102,44 @@ def _describe(error: Exception) -> str:
     return "Google can't be reached. Check the internet connection of the computer the app runs on."
 
 
+def read_login(config: AppConfig) -> tuple[str, str | None]:
+    """Return the saved refresh token and access token of a user who has connected Google Drive.
+
+    A DriveProblem says why they can't be read. They stay saved then, because setting the right key makes them work.
+    """
+    try:
+        refresh_token = decrypt(config.gdrive_refresh_token)
+    except NoSecretKey as problem:
+        raise DriveProblem(NO_KEY.format(problem)) from None
+    except OtherSecretKey:
+        raise DriveProblem(OTHER_KEY) from None
+    try:
+        access_token = decrypt(config.gdrive_access_token) if config.gdrive_access_token else None
+    except OtherSecretKey:
+        access_token = None  # Google gives us a new one
+    return refresh_token, access_token
+
+
+async def withdraw_access(token: str) -> bool:
+    """Ask Google to end this app's access to the user's Google account. Returns whether that has happened."""
+
+    def ask():
+        form = {"Content-Type": "application/x-www-form-urlencoded"}
+        body = urlencode({"token": token}).encode()
+        return Request()("https://oauth2.googleapis.com/revoke", "POST", body, form, timeout=REVOKE_SECONDS)
+
+    try:
+        # Looking up the address and a slow answer can both take longer than the library's own limit
+        answer = await asyncio.wait_for(asyncio.to_thread(ask), REVOKE_SECONDS)
+    except (TransportError, TimeoutError):
+        logger.warning("Google couldn't be reached to withdraw the app's access.")
+        return False
+    if answer.status == 200 or (answer.status == 400 and b"invalid_token" in answer.data):  # it had ended before
+        return True
+    logger.warning(f"Google didn't withdraw the app's access. It answered with error {answer.status}.")
+    return False
+
+
 async def use_drive(user_id: str, work: Callable[[Any], Any]) -> Any:
     """Call `work` with the user's Google Drive, and return what it returns.
 
@@ -99,12 +152,13 @@ async def use_drive(user_id: str, work: Callable[[Any], Any]) -> Any:
         config = (await session.execute(stmt)).scalar_one_or_none()
     if not config or not config.gdrive_refresh_token:
         raise NeedsSetup(NOT_CONNECTED)
+    refresh_token, access_token = read_login(config)
 
     settings = get_settings()
     expiry = config.gdrive_token_expiry
     creds = Credentials(
-        token=config.gdrive_access_token,
-        refresh_token=config.gdrive_refresh_token,
+        token=access_token,
+        refresh_token=refresh_token,
         token_uri="https://oauth2.googleapis.com/token",
         client_id=settings.GCP_CLIENT_ID,
         client_secret=settings.GCP_CLIENT_SECRET,
@@ -112,8 +166,13 @@ async def use_drive(user_id: str, work: Callable[[Any], Any]) -> Any:
         # The library wants UTC without a time zone
         expiry=datetime.fromtimestamp(expiry, timezone.utc).replace(tzinfo=None) if expiry else None,
     )
-    # The user can disconnect or reconnect while this runs, and then the saved login is no longer this one
-    this_login = (AppConfig.user_id == user_id, AppConfig.gdrive_refresh_token == config.gdrive_refresh_token)
+    # The user can disconnect or reconnect while this runs, and then the saved login is no longer this one. Its text
+    # doesn't tell, because the web app may encrypt it in the meantime.
+    this_login = (
+        AppConfig.user_id == user_id,
+        AppConfig.gdrive_refresh_token.is_not(None),
+        AppConfig.gdrive_connection_id == config.gdrive_connection_id,
+    )
 
     try:
         return await asyncio.to_thread(
@@ -127,7 +186,7 @@ async def use_drive(user_id: str, work: Callable[[Any], Any]) -> Any:
             raise DriveProblem(LOGIN_EXPIRED) from error
         raise DriveProblem(_describe(error)) from error
     finally:
-        if creds.token != config.gdrive_access_token:
+        if creds.token != access_token:
             await _save_renewed_login(this_login, creds)
 
 
@@ -163,7 +222,9 @@ async def _save_renewed_login(this_login: tuple, creds: Credentials) -> None:
     async with async_session_maker() as session:
         expiry = creds.expiry.replace(tzinfo=timezone.utc).timestamp() if creds.expiry else None
         await session.execute(
-            update(AppConfig).where(*this_login).values(gdrive_access_token=creds.token, gdrive_token_expiry=expiry)
+            update(AppConfig)
+            .where(*this_login)
+            .values(gdrive_access_token=encrypt(creds.token), gdrive_token_expiry=expiry)
         )
         await session.commit()
 

@@ -20,6 +20,7 @@ from app.models.config import AppConfig
 from app.models.user import User
 from app.models.api_token import ApiToken
 from app.models.login_session import LoginSession
+from app.models.drive_attempt import DriveAttempt
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

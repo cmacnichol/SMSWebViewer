@@ -117,9 +117,11 @@ async def init_db(web_app: bool = False) -> None:
     """Prepare the database, waiting if another process is already doing so."""
     async with startup_lock(engine):
         await _prepare_database()
-        if web_app and _settings.AUTH_MODE == "BASIC":
-            from app.core.db_migration import give_admin_a_password
-            await give_admin_a_password(engine)
+        if web_app:
+            from app.core.db_migration import encrypt_google_logins, give_admin_a_password
+            await encrypt_google_logins(engine)
+            if _settings.AUTH_MODE == "BASIC":
+                await give_admin_a_password(engine)
 
 
 async def get_session() -> AsyncGenerator[AsyncSession, None]:

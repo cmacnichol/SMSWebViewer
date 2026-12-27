@@ -50,7 +50,8 @@ if (-not (Test-Path $EnvFile)) {
 if ($needsCreation) {
     Write-Log "Creating a new .env template file..."
     $Template = @"
-# Private key that signs logins, made for this install. Changing it logs everyone out.
+# Private key that signs logins and encrypts the Google Drive connection, made for this install.
+# If you change it, everyone has to log in again and reconnect Google Drive.
 SECRET_KEY="$(New-SecretKey)"
 
 # Google OAuth2 Credentials (REQUIRED)
