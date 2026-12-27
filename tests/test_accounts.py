@@ -73,6 +73,13 @@ def test_an_admin_can_manage_accounts(admin, regular_user):
     assert regular_user.get(ME).status_code == 401
 
 
+def test_accounts_are_sorted_by_name(admin):
+    for username in ("Zoe", "ben", "Ada"):
+        account = {"username": username, "password": "made-up-password"}
+        assert admin.post("/api/user/create", json=account).status_code == 200
+    assert [user["username"] for user in get_json(admin, "/api/user/all")] == ["Ada", "admin", "ben", "Zoe"]
+
+
 def test_a_regular_user_is_refused_admin_actions(admin, regular_user):
     accounts = get_json(admin, "/api/user/all")
     new_account = {"username": "sneaky", "password": "made-up-password", "role": "admin"}

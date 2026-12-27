@@ -97,6 +97,7 @@ This is not new in this version:
 - **Conversations:** Messages keep their line breaks, dark mode covers every dialog, and one readable date label shows while you scroll. Switching contacts quickly always shows the right conversation.
 - **Calls** that went to voicemail, or were rejected, blocked or answered on another device, say so. Before, they were shown as incoming. Every call has a visible icon, and calls from hidden numbers are together under "No number".
 - **Date labels** show the year.
+- **The list of users** is sorted by name.
 - **PDF exports** contain every line of long messages. Emoji, and letters that the PDF's font doesn't have, appear as `[?]`.
 - **AI assistants** can search for text that is only digits, such as part of a phone number. Starting the MCP server with `docker exec` works again.
 - **Your place is kept** in conversations and lists when a sync or upload finishes.

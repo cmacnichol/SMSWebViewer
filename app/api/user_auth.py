@@ -233,7 +233,8 @@ async def list_users(
     if current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Not authorized")
     stmt = select(User)
-    users = (await db.execute(stmt)).scalars().all()
+    # PostgreSQL returns them in another order after a change. Each database also has its own rules for sorting names
+    users = sorted((await db.execute(stmt)).scalars(), key=lambda u: (u.username.casefold(), u.username))
     return [{"id": u.id, "username": u.username, "role": u.role} for u in users]
 
 
