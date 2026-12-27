@@ -439,6 +439,8 @@ async def get_database_stats() -> dict:
                     sync_state = f"An import that started at {s['timestamp']} is still running"
                 if s["status"] == "error":
                     sync_state = f"The sync at {s['timestamp']} failed: {s['error']}"
+                if s["stats"].get("skipped"):
+                    sync_state += f". {s['stats']['skipped']}"
 
         return {
             "total_sms": total_sms,

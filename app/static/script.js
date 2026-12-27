@@ -625,16 +625,17 @@ function updateSyncStatus(data) {
         progressBar.classList.remove('bg-success');
         
         let pct = 0;
+        const which = data.stats?.backups ? `backup ${data.stats.backup} of ${data.stats.backups}, ` : '';
         if (data.stats && data.stats.processing) {
             pct = data.stats.processed ?? 0;
-            syncText.textContent = `Processing ${data.stats.processing} (${pct}%)...`;
+            syncText.textContent = `Processing ${data.stats.processing} (${which}${pct}%)...`;
         } else if (data.stats && typeof data.stats.uploading === 'number') {
             pct = data.stats.uploading;
             syncText.textContent = `Uploading (${pct}%)...`;
         } else if (data.stats && typeof data.stats.progress === 'number') {
             pct = data.stats.progress;
             const type = data.stats.progress_type || '';
-            syncText.textContent = `Downloading ${type} (${pct}%)...`;
+            syncText.textContent = `Downloading ${type} (${which}${pct}%)...`;
         }
         progressBar.style.width = `${pct}%`;
     } else if (data.status === 'error') {
@@ -652,6 +653,7 @@ function updateSyncStatus(data) {
         if (data.stats.calls !== undefined) parts.push(`${data.stats.calls} calls`);
         if (data.stats.missing_attachments) parts.push(`${data.stats.missing_attachments} missing attachment(s) added`);
         syncStats.textContent = parts.length > 0 ? `(${parts.join(', ')})` : '';
+        if (data.stats.skipped) syncStats.append(` ${data.stats.skipped}`);
     } else if (data.status === 'running') {
         syncStats.textContent = '';
     }

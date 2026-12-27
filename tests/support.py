@@ -15,7 +15,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 import httplib2
 import httpx
@@ -77,7 +77,9 @@ class LiveApp:
 
 
 class GoogleStandIn(http.server.ThreadingHTTPServer):
-    """Answers for Google on this computer: logins and the Drive API, which holds the main made-up backup.
+    """Answers for Google on this computer: logins and the Drive API.
+
+    Drive holds a new copy of the main made-up backup for every sync, or else the files that a test puts there.
 
     Google's own library talks to it, so the tests cover how that really behaves. A login (refresh token)
     works until the user withdraws it. It is exchanged for access tokens, which Drive accepts until they expire.
@@ -94,8 +96,22 @@ class GoogleStandIn(http.server.ThreadingHTTPServer):
         self.requests = []  # "token", "revoke", "list" or the name of the file, or "more of" it, for each request
         self.login_error = self.revoke_error = self.drive_error = None  # set to (status, body) to answer with that
         self.cut_off = False  # whether to hang up in the middle of each download
+        self.files = {}  # what a test has put in Drive with `put`, by id
+        self.file_errors = {}  # a (status, body) for each id that Drive only answers with that
+        self.page_size = 1000  # Google can give out fewer files at a time than it was asked for
         self._numbers = itertools.count(1)
         self._gate = self._held = None
+
+    def put(self, name, content, modified, folder="made-up-folder", kind="text/xml"):
+        """Put a file in Drive, or change the one that is there. Its name is also its id."""
+        file = {"id": name, "name": name, "mimeType": kind, "modifiedTime": modified}
+        self.files[name] = file, folder, content if isinstance(content, bytes) else content.encode()
+
+    def downloads(self):
+        """The files that have been asked for since the last time this was called."""
+        asked = [request for request in self.requests if request in self.files]
+        self.requests.clear()
+        return asked
 
     def hold(self, request=None):
         """Leave requests without an answer from now on, or only those with the given name.
@@ -149,7 +165,7 @@ class GoogleStandIn(http.server.ThreadingHTTPServer):
             google = self.server
             url = urlsplit(self.path)
             query = parse_qs(url.query).get("q", [""])[0]
-            name = url.path.rpartition("/")[2]
+            name = unquote(url.path.rpartition("/")[2])
             first_byte = int(self.headers.get("Range", "bytes=0-").removeprefix("bytes=").split("-")[0])
             self._received("list" if query else f"more of {name}" if first_byte else name)
             if name in ("saving", "saved"):  # not something Google does, see sync_process.py
@@ -159,13 +175,34 @@ class GoogleStandIn(http.server.ThreadingHTTPServer):
                 return self._answer(401, {"error": {"code": 401, "message": error["message"], "errors": [error]}})
             if google.drive_error:
                 return self._answer(*google.drive_error)
+            if name in google.file_errors:
+                return self._answer(*google.file_errors[name])
             if not query:
-                return self._send_file((BACKUPS / name).read_bytes(), first_byte)
+                if not google.files:
+                    return self._send_file((BACKUPS / name).read_bytes(), first_byte)
+                if name in google.files:
+                    return self._send_file(google.files[name][2], first_byte)
+                missing = {"message": f"File not found: {name}.", "reason": "notFound"}
+                return self._answer(404, {"error": {"code": 404, "message": missing["message"], "errors": [missing]}})
             if "mimeType" in query:
                 return self._answer(200, {"files": [{"id": "made-up-folder", "name": "Backups"}]})
+            if google.files:
+                return self._list_files(query, parse_qs(url.query))
             name = "calls.xml" if "'calls'" in query else "messages.xml"
             changed = f"2024-{next(google._numbers):06}"  # the phone makes a new backup before each sync
             self._answer(200, {"files": [{"id": name, "name": name, "modifiedTime": changed}]})
+
+        def _list_files(self, query, options):
+            """As Google does, this finds names with a word that begins with the text, and gives out one page."""
+            folder, text = re.fullmatch(r"'(.+)' in parents and trashed = false and name contains '(\w+)'", query).groups()
+            word = re.compile(rf"(?<![^\W_]){text}", re.IGNORECASE)
+            found = [file for file, place, _ in self.server.files.values() if place == folder and word.search(file["name"])]
+            order = options["orderBy"][0].split()
+            found.sort(key=lambda file: file[order[0]], reverse=order[1:] == ["desc"])
+            first = int(options.get("pageToken", ["0"])[0])
+            end = first + min(self.server.page_size, int(options["pageSize"][0]))
+            more = {"nextPageToken": str(end)} if end < len(found) and "nextPageToken" in options["fields"][0] else {}
+            self._answer(200, {"files": found[first:end]} | more)
 
         def _revoke(self, token):
             google = self.server
@@ -186,6 +223,8 @@ class GoogleStandIn(http.server.ThreadingHTTPServer):
 
         def _send_file(self, content, first_byte):
             """Send the part that was asked for. The library asks for 100 MB at a time."""
+            if not content:
+                return self._answer(416, b"", {"Content-Range": "bytes */0"})
             part = content[first_byte : int(self.headers["Range"].rpartition("-")[2]) + 1]
             last_byte = first_byte + len(part) - 1
             self._answer(206, part, {"Content-Range": f"bytes {first_byte}-{last_byte}/{len(content)}"})

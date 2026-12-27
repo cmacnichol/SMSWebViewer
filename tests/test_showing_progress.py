@@ -103,9 +103,20 @@ def test_a_sync(page, app):
     page.locator("#sync-btn").click()
     app.show(_running(progress=30, progress_type="SMS"), "Downloading SMS (30%)...", 30)
     app.show(_running(processing="Calls", processed=50), "Processing Calls (50%)...", 50)
+    several = {"backup": 2, "backups": 5}
+    app.show(_running(progress=30, progress_type="SMS", **several), "Downloading SMS (backup 2 of 5, 30%)...", 30)
+    app.show(_running(processing="Calls", processed=50, **several), "Processing Calls (backup 2 of 5, 50%)...", 50)
     app.show(LAST_SYNC, "Sync Complete!", 100)
     app.wait_for_refresh()
     assert app.alerts == []
+
+
+@pytest.mark.parametrize("status", ["success", "error"])
+def test_files_that_were_skipped(page, app, status):
+    skipped = "Skipped, because it isn't an XML backup: sms <img src=x>.zip"
+    app.status = LAST_SYNC | {"status": status, "stats": {"sms": 3, "skipped": skipped}}
+    app.open()
+    expect(page.locator("#sync-stats")).to_have_text(f"(3 SMS) {skipped}")  # the name is only text
 
 
 def test_an_upload_during_another_import_is_not_sent(page, app):
