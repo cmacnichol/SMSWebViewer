@@ -32,6 +32,8 @@ class MMS(Base):
     address: Mapped[str] = mapped_column(Text, index=True)
     normalized_address: Mapped[str] = mapped_column(Text, index=True)
     contact_name: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Normalized. Only for messages received in a group, and None if it isn't known
+    sender: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     date_ms: Mapped[int] = mapped_column(BigInteger)
     readable_date: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     msg_box: Mapped[int] = mapped_column(SmallInteger)  # 1=received, 2=sent

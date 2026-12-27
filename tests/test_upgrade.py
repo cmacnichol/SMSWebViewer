@@ -82,6 +82,8 @@ class Database:
             "app_config": "id, user_id, gdrive_refresh_token, gdrive_access_token, gdrive_token_expiry, gdrive_sync_folder_id,"
             " sync_schedule, last_sms_modified, last_calls_modified, last_sync_status, last_sync_time, last_sync_error,"
             " last_sync_stats",
+            "mms": "id, user_id, hash, address, normalized_address, contact_name, date_ms, readable_date, msg_box, subject, body,"
+            " ct_t, created_at",
         }
         return {table: self.execute(f"SELECT {columns.get(table, '*')} FROM {table} ORDER BY id") for table in TABLES}
 
