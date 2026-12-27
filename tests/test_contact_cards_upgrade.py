@@ -245,10 +245,10 @@ def test_the_next_sync_with_google_drive_adds_what_is_missing(web_app, google): 
     database.execute("UPDATE app_config SET gdrive_refresh_token = 'made-up-login'")
 
     google.requests.clear()
-    nothing = {"sms": 0, "mms": 0, "calls": 0, "missing_attachments": 0}
+    nothing = {"sms": 0, "mms": 0, "calls": 0, "missing_attachments": 0, "missing_senders": 0}
     assert _sync(ben) == nothing
     assert not {"messages.xml", "calls.xml"} & set(google.requests)
-    assert _sync(ada) == nothing | {"sms": 11, "missing_attachments": 2}  # the texts weren't imported above
+    assert _sync(ada) == nothing | {"sms": 11, "missing_attachments": 2, "missing_senders": 1}  # the texts weren't imported above
     assert "messages.xml" in google.requests and "calls.xml" not in google.requests
     assert read(ada, BEN) == [(None, [item]) for item in IN_THE_BACKUP.items()]
 

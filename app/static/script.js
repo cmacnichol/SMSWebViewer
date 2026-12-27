@@ -25,6 +25,7 @@ let contactsData = [];
 const groupMembers = new Map(); // of each group that was in the contact list or a search result, by its address
 let conversationData = null; // all messages of the open conversation, once they have arrived
 let callsData = null; // the same for its calls
+let openedCalls = false; // see showTabFor
 let currentMessagesToRender = [];
 let lastRequest = 0; // numbers the requests for contacts and conversations, in the order they are made
 let latestView = 0; // see startView
@@ -141,6 +142,17 @@ function groupMark(members) {
         make('i', { className: 'fas fa-users', ariaHidden: 'true' }), ` Group of ${members.length}`);
 }
 
+// ---- Senders in a Group ----
+function senderName(msg) {
+    return msg.sender ? msg.sender.name || msg.sender.address : 'Unknown sender';
+}
+
+// How a message got here, such as "Sent", or "Received from Ada Example" if that was in a group
+function statusInGroup(msg) {
+    if (msg.type !== 1) return msg.status;
+    return `${msg.status} from ${msg.sender ? senderName(msg) : 'an unknown sender'}`;
+}
+
 // ---- Global Search ----
 const globalSearchEl = document.getElementById('global-search');
 globalSearchEl.addEventListener('keypress', async (e) => {
@@ -204,7 +216,7 @@ function renderGlobalSearchResults(messages, query) {
                     make('strong', {}, msg.is_group ? null : make('i', { className: 'fas fa-user-circle text-muted me-1' }), displayContact),
                     make('small', { className: `text-muted${msg.is_group ? ' beside-group' : ''}` }, dateStr)),
                 notSentMark(msg)
-                    || make('div', { className: 'small text-muted mb-2' }, make('i', { className: icon }), ` ${msg.status}`),
+                    || make('div', { className: 'small text-muted mb-2' }, make('i', { className: icon }), ` ${msg.is_group ? statusInGroup(msg) : msg.status}`),
                 make('div', { className: `message-bubble w-100 ${isIncoming ? 'incoming' : 'outgoing'}`, style: 'max-width: 100%' },
                     highlighted(msg.body || '', query))));
         card.setAttribute('role', 'button');
@@ -337,7 +349,8 @@ async function renderContacts(contacts) {
                     : make('div', { className: 'contact-name' }, name),
                 make('div', { className: 'contact-number' },
                     c.is_group ? groupMark(c.members) : name === c.normalized_address ? '' : c.normalized_address)),
-            make('span', { className: 'contact-count' }, c.message_count));
+            make('span', { className: 'contact-count' },
+                c.message_count || `${c.call_count} call${c.call_count === 1 ? '' : 's'}`));
         li.addEventListener('click', () => selectContact(c.normalized_address));
         li.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' || e.key === ' ') {
@@ -383,10 +396,20 @@ function renderMessages(messages, append = false, forceChunkSize = null) {
         chatWindow.scrollTop = chatWindow.scrollHeight - oldScrollHeight;
     } else {
         chatWindow.appendChild(fragment);
-        chatWindow.scrollTop = chatWindow.scrollHeight;
+        openAt(chatWindow, 'end');
     }
     
     renderedCount += chunk.length;
+}
+
+// Scrolls a list that was just filled to its start or end. If it is behind the other tab or the contacts, this waits
+// until it is shown, unless it has been filled with something else by then.
+function openAt(list, side) {
+    const row = list.lastElementChild;
+    const scroll = () => {
+        if (row === list.lastElementChild) list.scrollTop = side === 'end' ? list.scrollHeight : 0;
+    };
+    list.clientHeight ? scroll() : shown(list).then(scroll);
 }
 
 function dayName(ms) {
@@ -400,8 +423,18 @@ function notSentMark(msg) {
         make('i', { className: 'fas fa-exclamation-circle me-1', ariaHidden: 'true' }), msg.status);
 }
 
+// Whether two messages in a row look like one block. In a group that takes the same sender, and only the first message
+// of a block shows the name, so a date label can't be in between.
+function belongTogether(msg, nextMsg, inGroup) {
+    if (!msg || !nextMsg || msg.type !== nextMsg.type || nextMsg.date_ms - msg.date_ms >= 120000) return false;
+    if (!inGroup || msg.type !== 1) return true;
+    return Boolean(msg.sender) && msg.sender.address === nextMsg.sender?.address
+        && dayName(msg.date_ms) === dayName(nextMsg.date_ms);
+}
+
 function messageRows(chunk) {
     const fragment = document.createDocumentFragment();
+    const inGroup = groupMembers.has(currentContact);
     let prevMsg = null;
 
     chunk.forEach((msg, i) => {
@@ -417,8 +450,8 @@ function messageRows(chunk) {
 
         let clusterCls = '';
         const nextMsg = chunk[i+1];
-        const isSamePrev = prevMsg && prevMsg.type === msg.type && (msg.date_ms - prevMsg.date_ms) < 120000;
-        const isSameNext = nextMsg && nextMsg.type === msg.type && (nextMsg.date_ms - msg.date_ms) < 120000;
+        const isSamePrev = belongTogether(prevMsg, msg, inGroup);
+        const isSameNext = belongTogether(msg, nextMsg, inGroup);
         
         if (isSamePrev && isSameNext) clusterCls = 'cluster-middle';
         else if (isSamePrev) clusterCls = 'cluster-bottom';
@@ -428,6 +461,13 @@ function messageRows(chunk) {
 
         const bubble = document.createElement('div');
         bubble.className = `message-bubble ${isIncoming ? 'incoming' : 'outgoing'} ${clusterCls}`;
+
+        if (inGroup && isIncoming) {
+            // Screen readers say the name for each message, also where it can't be seen
+            bubble.appendChild(make('div', {
+                className: `message-sender ${isSamePrev ? 'visually-hidden' : ''}`, title: msg.sender?.address ?? '',
+            }, msg.sender ? highlighted(senderName(msg), conversationSearch.value.trim()) : senderName(msg)));
+        }
 
         if (msg.body) {
             bubble.appendChild(make('div', {}, highlighted(msg.body, conversationSearch.value.trim())));
@@ -515,12 +555,13 @@ async function updateMessages(messages) {
     renderedCount = total - start;
 
     updateList(chatWindow, [...messageRows(currentMessagesToRender.slice(start)).children], (old, row) => {
-        // A message never changes, but its corners depend on the messages around it
+        // A message never changes, but its corners depend on the messages around it, and its sender can become known
         const bubble = old.querySelector('.message-bubble');
         const highlight = bubble.classList.contains('highlight-pulse');
         old.className = row.className;
         bubble.className = row.querySelector('.message-bubble').className;
         bubble.classList.toggle('highlight-pulse', highlight);
+        bubble.querySelector('.message-sender')?.replaceWith(row.querySelector('.message-sender'));
     });
 }
 
@@ -565,6 +606,17 @@ function highlighted(text, search) {
         .map((piece, i) => i % 2 ? make('mark', {}, piece) : piece);
 }
 
+// The words for each type come from the server. The icons differ in shape, not only in colour.
+const CALL_ICONS = {
+    1: ['incoming', 'fa-arrow-down'],
+    2: ['outgoing', 'fa-arrow-up'],
+    3: ['missed', 'fa-phone-slash'],
+    4: ['other', 'fa-voicemail'],
+    5: ['missed', 'fa-xmark'],
+    6: ['missed', 'fa-ban'],
+    7: ['other', 'fa-mobile-screen'],
+};
+
 function renderCalls(calls, refresh = false) {
     if (calls.length === 0) {
         callsWindow.innerHTML = `
@@ -575,18 +627,15 @@ function renderCalls(calls, refresh = false) {
         return;
     }
     const rows = calls.map(call => {
-        const typeMap = {
-            1: { label: 'Incoming', cls: 'incoming', icon: 'fa-phone-arrow-down' },
-            2: { label: 'Outgoing', cls: 'outgoing', icon: 'fa-phone-arrow-up' },
-            3: { label: 'Missed', cls: 'missed', icon: 'fa-phone-missed' }
-        };
-        const info = typeMap[call.type] || typeMap[1];
-        const duration = call.duration > 0 ? formatDuration(call.duration) : 'No answer';
+        const [kind, icon] = CALL_ICONS[call.type] || ['other', 'fa-question'];
+        // Nobody answered here, but that isn't what happened with the other types
+        const noAnswer = [1, 2, 3].includes(call.type) ? 'No answer' : '';
+        const duration = call.duration > 0 ? formatDuration(call.duration) : noAnswer;
 
         return make('div', { className: 'call-item', id: `call-${call.id}` },
-            make('div', { className: `call-icon ${info.cls}` }, make('i', { className: `fas ${info.icon}` })),
+            make('div', { className: `call-icon ${kind}` }, make('i', { className: `fas ${icon}`, ariaHidden: 'true' })),
             make('div', { className: 'flex-grow-1' },
-                make('div', { style: 'font-weight:500; font-size:0.85rem;' }, info.label),
+                make('div', { style: 'font-weight:500; font-size:0.85rem;' }, call.status),
                 make('div', { style: 'font-size:0.75rem; color:var(--text-secondary);' }, call.readable_date || formatTimestamp(call.date_ms))),
             make('div', { style: 'font-size:0.8rem; color:var(--text-secondary);' }, duration));
     });
@@ -594,8 +643,8 @@ function renderCalls(calls, refresh = false) {
         updateList(callsWindow, rows);
         return;
     }
-    callsWindow.innerHTML = '';
-    rows.forEach(row => callsWindow.appendChild(row));
+    callsWindow.replaceChildren(...rows);
+    openAt(callsWindow, 'start');
 }
 
 function updateSyncStatus(data) {
@@ -652,6 +701,7 @@ function updateSyncStatus(data) {
         if (data.stats.mms !== undefined) parts.push(`${data.stats.mms} MMS`);
         if (data.stats.calls !== undefined) parts.push(`${data.stats.calls} calls`);
         if (data.stats.missing_attachments) parts.push(`${data.stats.missing_attachments} missing attachment(s) added`);
+        if (data.stats.missing_senders) parts.push(`${data.stats.missing_senders} missing sender(s) added`);
         syncStats.textContent = parts.length > 0 ? `(${parts.join(', ')})` : '';
         if (data.stats.skipped) syncStats.append(` ${data.stats.skipped}`);
     } else if (data.status === 'running') {
@@ -660,6 +710,23 @@ function updateSyncStatus(data) {
 }
 
 // ---- Actions ----
+// Opens the calls of someone who has no messages, and goes back to the messages for the next contact who has some.
+// If someone opens a tab themselves, it stays open for every contact with messages.
+function showTabFor(normalizedAddress) {
+    const callsTab = document.getElementById('calls-tab');
+    const contact = contactsData.find(c => c.normalized_address === normalizedAddress);
+    if (contact?.message_count === 0) {
+        if (callsTab.classList.contains('active')) return;
+        callsTab.click();
+        openedCalls = true;
+    } else if (openedCalls) {
+        document.getElementById('messages-tab').click();
+        openedCalls = false;
+    }
+}
+
+document.getElementById('content-tabs').addEventListener('show.bs.tab', () => { openedCalls = false; });
+
 async function selectContact(normalizedAddress, targetMsgId = null) {
     // Reset the search bar now, so that anything typed while the messages load is kept
     conversationSearch.value = '';
@@ -672,6 +739,7 @@ async function selectContact(normalizedAddress, targetMsgId = null) {
     }
     // Mobile View specific
     document.getElementById('app-container').classList.add('mobile-chat-active');
+    showTabFor(normalizedAddress);
 
     chatWindow.innerHTML = `
         <div class="d-flex justify-content-center align-items-center mt-5">
@@ -967,7 +1035,8 @@ function filterMessages() {
     if (endVal) endMs = new Date(endVal + "T23:59:59").getTime();
 
     currentMessagesToRender = conversationData.filter(msg => {
-        if (term && (!msg.body || !msg.body.toLowerCase().includes(term))) {
+        const texts = [msg.body, msg.sender && senderName(msg)];
+        if (term && !texts.some(text => text?.toLowerCase().includes(term))) {
             return false;
         }
         if (startMs && msg.date_ms < startMs) return false;
@@ -981,21 +1050,28 @@ searchStartDate.addEventListener('change', applyFilters);
 searchEndDate.addEventListener('change', applyFilters);
 
 // Export Functions
+// Calls aren't part of any export
+function hasMessagesToExport() {
+    if (currentContact !== null && conversationData?.length !== 0) return true;
+    alert('Select a contact with messages first.');
+    return false;
+}
+
 exportBtnCSV.addEventListener('click', (e) => {
     e.preventDefault();
-    if (currentContact === null) { alert('Select a contact first.'); return; }
+    if (!hasMessagesToExport()) return;
     window.location.href = `${API_BASE}/export/csv/${encodeURIComponent(currentContact)}`;
 });
 
 exportBtnJSON.addEventListener('click', (e) => {
     e.preventDefault();
-    if (currentContact === null) { alert('Select a contact first.'); return; }
+    if (!hasMessagesToExport()) return;
     window.location.href = `${API_BASE}/export/json/${encodeURIComponent(currentContact)}`;
 });
 
 exportBtnMedia.addEventListener('click', (e) => {
     e.preventDefault();
-    if (currentContact === null) { alert('Select a contact first.'); return; }
+    if (!hasMessagesToExport()) return;
     window.location.href = `${API_BASE}/export/media/${encodeURIComponent(currentContact)}`;
 });
 
@@ -1039,13 +1115,13 @@ document.getElementById('export-pdf').addEventListener('click', async (e) => {
     doc.setFontSize(10);
 
     conversationData.forEach((msg, i) => {
-        const header = `${i + 1}. ${msg.status} (${drawable(msg.readable_date || '')})`;
+        const header = drawable(`${i + 1}. ${members ? statusInGroup(msg) : msg.status} (${msg.readable_date || ''})`);
         const body = drawable(msg.body || '');
         const lines = doc.splitTextToSize(body, 180);
 
-        makeRoom(2); // for the first line of the message too
         doc.setTextColor(100);
-        doc.text(header, 10, y); y += 6;
+        // The last line of the header needs room for the first one of the message too
+        doc.splitTextToSize(header, 190).forEach(line => { makeRoom(2); doc.text(line, 10, y); y += 6; });
         doc.setTextColor(50);
         lines.forEach(line => { makeRoom(1); doc.text(line, 10, y); y += 6; });
         y += 4;

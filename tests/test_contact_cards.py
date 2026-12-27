@@ -328,7 +328,8 @@ def test_the_answer_says_what_was_added(live_app, admin):
     assert _upload(admin, backup).json()["message"] == "SMS/MMS ingested successfully"
     live_app.run(_forget_data())
     message = "SMS/MMS ingested successfully. 1 missing attachment(s) added to messages that were already here."
-    assert _upload(admin, backup).json() == {"message": message, "sms": 0, "mms": 0, "missing_attachments": 1}
+    counts = {"sms": 0, "mms": 0, "missing_attachments": 1, "missing_senders": 0}
+    assert _upload(admin, backup).json() == {"message": message, **counts}
 
 
 @pytest.mark.parametrize("notify", [True, False])
@@ -341,7 +342,7 @@ def test_a_sync_says_what_was_added(live_app, user, alerts, notify):  # noqa: F8
     for _ in range(2):
         assert _sync(live_app, user) == ("success", "")
         counts.append(get_json(user, "/api/sync/status")["stats"])
-    nothing = {"sms": 0, "mms": 0, "calls": 0, "missing_attachments": 0}
+    nothing = {"sms": 0, "mms": 0, "calls": 0, "missing_attachments": 0, "missing_senders": 0}
     assert counts == [nothing | {"missing_attachments": 2}, nothing]
     added = "Successfully synced 0 SMS, 0 MMS, and 0 calls. Added 2 missing attachment(s) to earlier messages."
     assert [words for _, words in alerts] == [added] * notify

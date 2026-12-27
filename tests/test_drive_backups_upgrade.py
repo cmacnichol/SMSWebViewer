@@ -14,7 +14,7 @@ from tests.test_drive_upgrade import KEY, Install
 from tests.test_logging import google, start  # noqa: F401, fixtures
 from tests.test_upgrade import UPGRADE_AND_DIE, _call, _message, database  # noqa: F401, the last one is a fixture
 
-BEFORE = "6c2f9a4d8b01"
+BEFORE = "7d3a0b5e9c12"
 LAST_SYNC = "2024-03-03T03:00:00.123456+00:00"  # an hour after the third backup
 SECOND_EVENING = 1709409600000  # 2024-03-02T20:00:00Z, between the second and the third
 FOLDER = "made-up-folder"

@@ -10,7 +10,7 @@ import pytest
 from playwright.sync_api import expect
 
 from app.services.normalization import normalize_phone
-from tests.support import ADA, BACKUPS, ai_client, checked, get_json, import_backup, import_record
+from tests.support import ADA, BACKUPS, CLEO, ai_client, checked, get_json, import_backup, import_record
 from tests.test_switching_conversations import FAKE_PDF
 
 IN_THE_BACKUP = ["GOOGLE", "Verizon", "BANK24", "alerts@example.com"]
@@ -72,7 +72,7 @@ def test_each_named_sender_has_a_thread(admin):
         assert message["normalized_address"] == name
     # Everything else has a number
     group = "+14155550101~+14155550102~+14155550103"
-    assert set(contacts) - set(IN_THE_BACKUP) == {ADA, "+14155550102", "+14155550103", "262966", group}
+    assert set(contacts) - set(IN_THE_BACKUP) == {ADA, "+14155550102", "+14155550103", CLEO, "262966", group}
 
 
 def test_capitals_make_a_different_sender(admin):

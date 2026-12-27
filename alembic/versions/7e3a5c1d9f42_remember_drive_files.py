@@ -1,7 +1,7 @@
 """remember which Drive files were imported
 
 Revision ID: 7e3a5c1d9f42
-Revises: 6c2f9a4d8b01
+Revises: 7d3a0b5e9c12
 Create Date: 2026-12-27
 
 """
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = '7e3a5c1d9f42'
-down_revision: Union[str, Sequence[str], None] = '6c2f9a4d8b01'
+down_revision: Union[str, Sequence[str], None] = '7d3a0b5e9c12'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

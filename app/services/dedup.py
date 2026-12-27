@@ -46,7 +46,7 @@ async def bulk_insert_mms(
     """Insert MMS records with deduplication, then insert associated parts.
 
     The caller must save both in one transaction. The parts of a message that is already there are not added,
-    see add_missing_parts.
+    see add_missing_details.
     """
     if not records:
         return 0
@@ -88,44 +88,56 @@ async def bulk_insert_mms(
     return count
 
 
-async def add_missing_parts(session: AsyncSession, user_id: str, messages: list[tuple[list[str], list[dict]]]) -> int:
-    """Add the parts that messages which are already there don't have yet. Returns how many that were.
+async def add_missing_details(
+    session: AsyncSession, user_id: str, messages: list[tuple[list[str], str | None, list[dict]]]
+) -> tuple[int, int]:
+    """Add the sender and the parts that messages which are already there don't have yet. Returns how many of each.
 
-    Each message comes with the hashes it can have, of which the first one that is in use counts. A part that is there
-    without its data is completed, so that the message doesn't get a second one.
+    Each message comes with the hashes it can have, of which the first one that is in use counts, its sender if that is
+    known, and its parts. A sender that is there stays. A part that is there without its data is completed, so that the
+    message doesn't get a second one.
     """
-    hashes = list({mms_hash for of_message, _ in messages for mms_hash in of_message})
-    kinds = {part["content_type"] for _, parts in messages for part in parts}  # the others can be large, such as videos
-    ids, stored = {}, defaultdict(list)
+    hashes = list({mms_hash for of_message, *_ in messages for mms_hash in of_message})
+    kinds = {part["content_type"] for *_, parts in messages for part in parts}  # the others can be large, such as videos
+    found, stored = {}, defaultdict(list)
     columns = MMSPart.id, MMSPart.mms_id, MMSPart.seq, MMSPart.content_type, MMSPart.text, MMSPart.data
     for i in range(0, len(hashes), 500):
         of_these = (MMS.user_id == user_id, MMS.hash.in_(hashes[i : i + 500]))
-        ids.update((await session.execute(select(MMS.hash, MMS.id).where(*of_these))).tuples().all())
-        parts = select(*columns).join(MMSPart.mms).where(*of_these, MMSPart.content_type.in_(kinds))
-        for part in await session.execute(parts.order_by(MMSPart.id)):
-            stored[part.mms_id, part.content_type, _content(part.text, part.data)].append(part)
+        for message in await session.execute(select(MMS.hash, MMS.id, MMS.sender).where(*of_these)):
+            found[message.hash] = message
+        if kinds:
+            parts = select(*columns).join(MMSPart.mms).where(*of_these, MMSPart.content_type.in_(kinds))
+            for part in await session.execute(parts.order_by(MMSPart.id)):
+                stored[part.mms_id, part.content_type, _content(part.text, part.data)].append(part)
 
-    missing, completed = [], []
-    for of_message, parts in messages:
-        mms_id = next(ids[mms_hash] for mms_hash in of_message if mms_hash in ids)
+    senders, missing, completed = {}, [], []
+    for of_message, sender, parts in messages:
+        message = next(found[mms_hash] for mms_hash in of_message if mms_hash in found)
+        if sender and not message.sender:
+            senders.setdefault(message.id, sender)
         for part in parts:
             kind, content = part["content_type"], _content(part["text"], part["data"])
-            if content is None or stored[mms_id, kind, content]:
+            if content is None or stored[message.id, kind, content]:
                 continue
-            empty = stored[mms_id, kind, None]
+            empty = stored[message.id, kind, None]
             if part["data"] and empty:
                 place = min(empty, key=lambda stored_part: stored_part.seq != part["seq"])  # its own, if that is there
                 empty.remove(place)
-                stored[mms_id, kind, content].append(place)
+                stored[message.id, kind, content].append(place)
                 completed.append({"part_id": place.id, **part})
             else:
-                missing.append({"mms_id": mms_id, **part})
+                missing.append({"mms_id": message.id, **part})
+    if senders:
+        table = MMS.__table__
+        unknown = table.c.id == bindparam("message_id"), table.c.sender.is_(None)  # another import may have added it
+        values = [{"message_id": message_id, "sender": sender} for message_id, sender in senders.items()]
+        await session.execute(update(table).where(*unknown), values)
     if completed:
         table = MMSPart.__table__
         await session.execute(update(table).where(table.c.id == bindparam("part_id")), completed)
     if missing:
         await session.execute(insert(MMSPart.__table__), missing)
-    return len(completed) + len(missing)
+    return len(senders), len(completed) + len(missing)
 
 
 def _content(text: str | None, data: bytes | None) -> str | bytes | None:

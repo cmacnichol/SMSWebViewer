@@ -28,6 +28,6 @@ class Call(Base):
     date_ms: Mapped[int] = mapped_column(BigInteger)
     readable_date: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     duration: Mapped[int] = mapped_column(Integer, default=0)  # seconds
-    type: Mapped[int] = mapped_column(SmallInteger)  # 1=incoming, 2=outgoing, 3=missed
+    type: Mapped[int] = mapped_column(SmallInteger)  # 1=incoming, 2=outgoing etc., see call_status()
     presentation: Mapped[Optional[int]] = mapped_column(SmallInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())

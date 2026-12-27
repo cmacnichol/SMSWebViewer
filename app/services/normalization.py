@@ -2,6 +2,7 @@
 
 import functools
 import hashlib
+from collections.abc import Iterable
 
 import phonenumbers
 
@@ -40,6 +41,26 @@ def normalize_phone(raw: str, country_code: str = "US") -> str:
     if not _has_name(cleaned) or (digits.startswith("+") and _valid_number(digits, country_code)):
         return digits  # the second case is a number with something after it, like +14155550101/TYPE=PLMN
     return cleaned
+
+
+def only_sender(addresses: Iterable[str | None], country_code: str = "US") -> str | None:
+    """The normalized address of the sender, or None if these addresses don't tell for certain who it is."""
+    senders = {normalize_phone(address or "", country_code) for address in addresses if not _is_placeholder(address)}
+    senders = {sender for sender in senders if any(map(str.isalnum, sender))}
+    return senders.pop() if len(senders) == 1 and not any(map(is_group, senders)) else None
+
+
+def _is_placeholder(address: str | None) -> bool:
+    """Whether Android wrote this where the phone network should put the address of the sender."""
+    return (address or "").strip().lower().startswith("insert-address-token")
+
+
+def normalize_caller(raw: str, country_code: str = "US") -> str:
+    """The same for the number of a call. A caller whose number was hidden has none.
+
+    Very old backups have -1, -2 or -3 instead of such a number, for an unknown or private one or a payphone.
+    """
+    return "" if raw in ("-1", "-2", "-3") else normalize_phone(raw, country_code)
 
 
 def _valid_number(text: str, country_code: str) -> str | None:

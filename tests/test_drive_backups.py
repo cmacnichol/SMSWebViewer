@@ -94,7 +94,8 @@ def test_every_backup_since_the_last_sync_is_imported(live_app, synced, google):
     names = [f"{kind}-{number}.xml" for number in (2, 3, 4) for kind in ("calls", "sms")]
     assert google.downloads() == names  # the oldest first
     assert stored(synced) == ([1, 2, 3, 4], [1, 2, 3, 4])
-    assert get_json(synced, "/api/sync/status")["stats"] == {"sms": 3, "mms": 0, "calls": 3, "missing_attachments": 0}
+    stats = {"sms": 3, "mms": 0, "calls": 3, "missing_attachments": 0, "missing_senders": 0}
+    assert get_json(synced, "/api/sync/status")["stats"] == stats
 
     assert _sync(live_app, synced) == WORKS
     assert google.downloads() == []

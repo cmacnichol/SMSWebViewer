@@ -94,6 +94,8 @@ def test_a_group_is_one_thread_that_lists_its_members(admin):
         "display_name": f"Ada Example, Ben Sample, {FINN}",
         "message_count": 2,
         "last_message_date": 1710849660000,
+        "call_count": 0,
+        "last_call_date": None,
         "is_group": True,
         "members": [
             {"address": ADA, "name": "Ada Example"},
@@ -218,7 +220,7 @@ def test_searching_for_a_member_finds_their_groups(admin):
         "5550103": {three},
         "415) 555-0177": {google},  # as the backup has it
         "ben samp": {two, BEN},  # only known from Ben's own thread
-        "callonly": {three},  # only known from calls
+        "callonly": {three, CLEO},  # only known from calls
         "Example, Ada": {three},  # only the backup says so
         "goo": {google},
         "nobody": set(),
@@ -319,8 +321,9 @@ def test_ai_tools_return_the_members(live_app, admin, regular_user):
 
     # The name is only known from Ben's own thread
     ben, found = ai.records("query_contacts", search="ben")
-    assert ben == {"normalized_address": BEN, "contact_name": "Ben Sample", "message_count": 1}
-    assert found == {"normalized_address": group, "contact_name": name, "message_count": 1, "members": members}
+    count = {"message_count": 1, "call_count": 0}
+    assert ben == {"normalized_address": BEN, "contact_name": "Ben Sample"} | count
+    assert found == {"normalized_address": group, "contact_name": name, "members": members} | count
     assert ai.records("query_contacts", search=ADA) == [found]
     assert ai.records("query_contacts", search="Secret") == []
 
@@ -341,7 +344,7 @@ def test_ai_tools_return_the_members(live_app, admin, regular_user):
 
     first, line = ai.text("get_conversation_text", **this_one, days=365 * 100).split("\n")
     assert first == f"Group conversation with Ben Sample ({BEN}), {ADA}"
-    assert line.endswith("A group member: Who is bringing snacks?")
+    assert line.endswith("Unknown sender: Who is bringing snacks?")
 
     assert ai.records("get_communication_frequency", **this_one) == [
         {"normalized_number": group, "monthly_message_count": {"2024-03": 1}, "members": members}
@@ -405,7 +408,7 @@ def test_a_group_opens_from_global_search(page, admin):
     expect(page.locator("#group-info")).to_be_hidden()
 
     group.click()
-    expect(page.locator(".message-bubble > div:first-child")).to_have_text(["Hello from a group"])
+    expect(page.locator(".message-sender + div")).to_have_text(["Hello from a group"])
     expect(page.locator(".message-bubble")).to_have_class(re.compile("highlight-pulse"))
     expect(page.locator("#contact-list .active .group-mark")).to_have_text("Group of 20")
     expect(page.locator("#group-info li")).to_have_text(TWENTY)
@@ -452,7 +455,7 @@ def test_a_group_can_be_exported_from_the_page(page, admin, members, names, titl
     expect(page.locator(".message-row")).to_have_count(1)
 
     page.locator("#export-pdf").click()
-    assert page.evaluate("pdf") == ["Message Conversation", title, "1. Received (today)", "Hello", f"Messages_{file}.pdf"]
+    assert page.evaluate("pdf") == ["Message Conversation", title, "1. Received from an unknown sender (today)", "Hello", f"Messages_{file}.pdf"]
     for kind in "csv", "json", "media":
         with page.expect_download() as download:
             page.locator(f"#export-{kind}").click()
