@@ -1,19 +1,35 @@
 """Phone number normalization (E.164) and SHA-256 hash utilities."""
 
+import functools
 import hashlib
 
 import phonenumbers
 
+GROUP_SEPARATOR = "~"  # the backup app writes this between the members of a group
 
+
+def is_group(normalized_address: str) -> bool:
+    """Whether this is the address of a thread with several people, as normalize_phone() writes it."""
+    return GROUP_SEPARATOR in normalized_address
+
+
+@functools.lru_cache(10_000)  # the same few numbers come up again and again, in imports and in the lists of members
 def normalize_phone(raw: str, country_code: str = "US") -> str:
     """Normalize a phone number to E.164 format.
 
     A sender that has a name or an email address instead of a number keeps it as sent.
     Otherwise falls back to stripping non-digit characters (preserving leading +)
     when the number cannot be parsed or is invalid.
+
+    A group has the normalized addresses of its members, sorted, so it is the same one whatever their order is and
+    however their numbers are written. If only one member has an address, that is their ordinary address.
     """
     if not raw or not raw.strip():
         return raw or ""
+
+    if GROUP_SEPARATOR in raw:
+        members = {normalize_phone(member.strip(), country_code) for member in raw.split(GROUP_SEPARATOR)}
+        return GROUP_SEPARATOR.join(sorted(members - {""}))
 
     if number := _valid_number(raw, country_code):
         return number
@@ -37,8 +53,8 @@ def _valid_number(text: str, country_code: str) -> str | None:
 
 
 def _has_name(address: str) -> bool:
-    # The backup app writes "null" if there is no address, and joins the members of a group with ~ (#60)
-    return address != "null" and "~" not in address and any(c.isalpha() or c == "@" for c in address)
+    # The backup app writes "null" if there is no address
+    return address != "null" and any(c.isalpha() or c == "@" for c in address)
 
 
 def compute_hash(*fields) -> str:

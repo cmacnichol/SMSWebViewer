@@ -102,6 +102,7 @@ Your first password is in the log, which `docker-compose logs smsviewer` shows. 
 - **Dynamic OAuth Integration** - Securely connect your Google account via a standard OAuth2 flow right from the UI.
 - **Fast, Deduplicated Ingestion** - Uses a normalized SQLite database to deduplicate messages and calls based on content hashes. Works seamlessly with multi-GB backups.
 - **Global Full-Text Search** - Instantly search for keywords across all your contacts and conversations simultaneously. Clicking any search result instantly jumps you directly to its original context in the chat thread.
+- **Group Conversations** - Each group is one conversation that lists its members by name or number. Searching the contacts for someone also finds the groups they are in. "Unknown Only" shows the groups in which nobody's name is known, and "Named Only" the others.
 - **Manual XML Imports** - Easily upload XML files directly from the web interface if you don't want to use Google Drive sync.
 - **Photos, Videos, and Audio** - Common types show right inside the conversation. Any other attachment downloads as a file and never opens as a page in the app, because a backup can contain files that other people sent you.
 - **Export Capabilities** - [Export conversations](#exports) to CSV, JSON, or beautifully formatted PDFs.
@@ -425,12 +426,14 @@ with open("conversation.csv", encoding="utf-16", newline="") as file:
 - `Type` is `Received`, `Sent`, `Draft`, `Failed`, `Not sent` (the message was still waiting to be sent) or `Unknown status`.
 - Text that a spreadsheet could run as a formula, including any phone number that starts with `+`, has an apostrophe (`'`) in front.
 - A message with more than 32,757 characters doesn't fit into one cell. The rest of it is in the columns after `Message`.
+- For a group, `Name` has the name or number of every member and `Phone` has their numbers, in the same order and with commas in between.
 
 **JSON** is for other programs. Each message has these fields:
 - `timestamp` is the exact time in UTC, in ISO 8601 format with milliseconds, such as `2024-03-15T12:00:00.000Z`. It is `null` if the backup has an impossible date.
 - `date` is the time as your phone wrote it, in its own time zone and language.
 - `type` is Android's number: 1 for received, 2 for sent, 3 for a draft, 4 for waiting to be sent, 5 for failed, and 6 for a text in the queue.
 - `name`, `phone`, `source` (`sms` or `mms`) and `body`, which is the text.
+- For a group, `name` has the names or numbers of all members, and `phone` has their numbers with `~` in between. An additional field, `members`, lists the `address` and `name` of each. The name is `null` if it isn't known.
 
 **PDF** is for reading and printing. Its font only has the letters of Western European languages, so emoji and other letters are replaced by `[?]`. The other formats keep them.
 
@@ -581,7 +584,7 @@ To connect LM Studio to your SMS Web Viewer's MCP server over the local network 
 ---
 
 Available Tools:
-- `query_contacts`: Look up contacts by name, phone number or email address.
+- `query_contacts`: Look up contacts by name, phone number or email address. Also finds the groups that someone is in.
 - `get_recent_active_contacts`: List the contacts with the most recent messages.
 - `search_messages`: Perform a full-text search across all messages.
 - `get_conversation_context`: Retrieve recent messages with a specific number.
@@ -592,6 +595,8 @@ Available Tools:
 - `get_call_stats`: Summarize call history (duration, missed vs. answered).
 - `get_database_stats`: Count the stored messages and calls, and show how the last sync went.
 - `trigger_background_sync`: Start a sync with Google Drive.
+
+These tools also work with groups, and list the members of each.
 
 ## Running the tests
 

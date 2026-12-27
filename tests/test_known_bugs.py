@@ -20,12 +20,6 @@ def test_a_number_with_only_calls_is_a_contact(admin):
     assert CLEO in {contact["normalized_address"] for contact in get_json(admin, "/api/contacts")}
 
 
-@known_bug("#60: the members' numbers of a group are run together into one")
-def test_a_group_is_not_one_long_number(admin):
-    (message,) = get_json(admin, "/api/search/global", q="bringing snacks")
-    assert message["normalized_address"] != "+141555501011415555010214155550103"
-
-
 @known_bug("#61: contact cards and calendar items are thrown away on import")
 def test_a_contact_card_can_be_downloaded(admin):
     conversation = get_json(admin, f"/api/conversations/{BEN}")

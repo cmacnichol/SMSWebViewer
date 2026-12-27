@@ -26,7 +26,8 @@ from app.services.gdrive import (
     download_xml,
     remove_old_downloads,
 )
-from app.services.normalization import compute_hash, normalize_phone
+from app.services.groups import names_in_backup
+from app.services.normalization import compute_hash, is_group, normalize_phone
 from app.services.notifier import notify_in_background, split_addresses
 from app.services.xml_parser import parse_calls_xml, parse_sms_mms_xml
 
@@ -328,6 +329,9 @@ def _read_messages(xml_file: BinaryIO, user_id: str) -> Iterator[dict]:
     for r in parse_sms_mms_xml(xml_file):
         norm = normalize_phone(r["address"], country)
         h = compute_hash(r["date_ms"], norm, r["msg_box"] if "_parts" in r else r["type"], r["body"])
+        if is_group(r["address"]) and not is_group(norm) and "," in (r["contact_name"] or ""):
+            # One person, who may be listed twice, with a name each time
+            r["contact_name"] = names_in_backup(r["address"], r["contact_name"]).get(norm, "(Unknown)")
         yield {**r, "normalized_address": norm, "hash": h, "user_id": user_id}
 
 
