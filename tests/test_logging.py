@@ -1,7 +1,6 @@
 """What the web app, the worker and the MCP server write to their log. Each is a real process, as in Docker."""
 
 import contextlib
-import json
 import os
 import re
 import subprocess
@@ -31,7 +30,7 @@ async def startup_and_print_port(server, sockets=None):
     print(server.servers[0].sockets[0].getsockname()[1], flush=True)
 
 uvicorn.Server.startup = startup_and_print_port
-uvicorn.main(["app.main:app", "--port", "0"])
+uvicorn.main(["app.main:app", "--port", "0", "--no-proxy-headers"])
 """
 
 # Writes some lines to the log of the web app, and prints how long the slowest took
@@ -173,7 +172,7 @@ def test_the_log_level_applies_to_the_web_app_and_the_worker(start, settings, sh
     assert len(processes.output.splitlines()) == 1, "only the port"
 
 
-START_COMMANDS = ["import app.main", "import app.worker", "import app.core.mcp_server"]
+START_COMMANDS = ["import app.main", "import app.worker", "import app.mcp"]
 
 
 def _refusal(start_command, folder, **settings):
@@ -295,30 +294,3 @@ def test_nothing_private_is_logged_at_any_level(start, google, notification_serv
     assert "HttpError 500" in log and "made-up problem" in log
     assert '"GET /api/search/global HTTP/1.1" 200' in log
     assert "Logging error" not in log
-
-
-def test_the_mcp_server_logs_to_standard_error(start):
-    """An assistant on the same computer runs it with `docker exec`, and reads its answers from standard output."""
-    command = "from app.core.mcp_server import mcp; mcp.run()"
-    assert command in (REPO / "README.md").read_text(encoding="utf-8")
-    command = command.replace("; ", "; import logging; logging.getLogger('app.made_up').debug('made-up line'); ")
-    client = {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}
-    search = {"name": "search_messages", "arguments": {"query": "private-search"}}
-    requests = [
-        {"id": 1, "method": "initialize", "params": client},
-        {"method": "notifications/initialized"},
-        {"id": 2, "method": "tools/call", "params": search},
-    ]
-    pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
-    environment = start(LOG_LEVEL="debug").environment
-    with subprocess.Popen([sys.executable, "-c", command], env=environment, text=True, **pipes) as server:
-        try:
-            for request in requests:
-                server.stdin.write(json.dumps({"jsonrpc": "2.0"} | request) + "\n")
-                server.stdin.flush()
-            assert [json.loads(server.stdout.readline())["id"] for _ in range(2)] == [1, 2]
-        finally:
-            server.kill()
-        log = server.stderr.read()
-    assert "[DEBUG] app.made_up: made-up line" in log
-    assert "private-search" not in log

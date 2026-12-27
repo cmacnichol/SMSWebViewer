@@ -32,6 +32,7 @@ services:
       # instead, and add it to the secrets of this service and to those at the end of this file.
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
       - TRUSTED_HOSTS=${TRUSTED_HOSTS:-}
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
       - APP_HOST=0.0.0.0
       - APP_PORT=8000
       - MAX_UPLOAD_GB=${MAX_UPLOAD_GB:-4}

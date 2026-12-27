@@ -564,6 +564,14 @@
                   ><i class="fas fa-sign-out-alt fa-fw"></i> Logout</a
                 >
               </li>
+              <li>
+                <a
+                  class="dropdown-item text-danger"
+                  href="#"
+                  id="btn-logout-everywhere"
+                  ><i class="fas fa-globe fa-fw"></i> Logout Everywhere</a
+                >
+              </li>
             </ul>
           </div>
           <button
@@ -921,9 +929,8 @@
           <div class="modal-body">
             <p class="small text-muted">
               Generate API Tokens to connect MCP compatible agents (like Claude
-              Desktop or LM Studio) to your database over the local network. A
-              token can only read messages, calls and statistics, and start a
-              sync.
+              Desktop or LM Studio) to your database. A token can only read
+              messages, calls and statistics, and start a sync.
             </p>
             <form id="token-form" class="mb-3">
               <input
@@ -1054,7 +1061,9 @@
                   required
                   autocomplete="new-password"
                 />
-                <div class="form-text">Minimum 8 characters.</div>
+                <div class="form-text">
+                  Minimum 8 characters. This logs you out on your other devices.
+                </div>
               </div>
               <button type="submit" class="btn btn-primary w-100">
                 Update Password

@@ -51,6 +51,7 @@ services:
       SECRET_KEY: ${SECRET_KEY:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       TRUSTED_HOSTS: ${TRUSTED_HOSTS:-}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       # The worker below reuses these settings
       <<: &settings
         DATABASE_URL: sqlite+aiosqlite:////data/smsviewer.db
@@ -172,6 +173,7 @@ You can configure the application by passing environment variables either via an
 - `SECRET_KEY` - The private key that signs logins. Required unless `AUTH_MODE` is `NONE`. See [Signing Key](#signing-key).
 - `ADMIN_PASSWORD` - The first password of the user `admin`, at least 8 characters (default: a random one, shown in the log). See [First Login](#first-login).
 - `TRUSTED_HOSTS` - The host names at which the app answers without login, separated by commas (default: `localhost,127.0.0.1,[::1]`). Only used if `AUTH_MODE` is `NONE`. See [Running Without Login](#running-without-login).
+- `TRUSTED_PROXIES` - The addresses or networks of your reverse proxy, separated by commas (default: none). Set it if you use one. See [Reverse Proxy](#reverse-proxy).
 
 ### Signing Key
 
@@ -206,6 +208,84 @@ docker restart smsviewer
 docker logs smsviewer
 ```
 If you use the Docker Compose example above, write `docker-compose` instead of `docker` in these commands. With PostgreSQL, run the `UPDATE` statement in your database instead of the first command.
+
+### Logging In and Out
+
+A login lasts 7 days. **Logout** ends it before that. **Change Password** also ends your logins on all other devices, and **Logout Everywhere** ends all of them, including the one you are using. Your [API tokens](#api-tokens) keep working in each case. To stop one, revoke it.
+
+Whoever fails to log in 20 times within 5 minutes has to wait until those 5 minutes are over. The page says how long that is. The app counts this for each address, so someone who tries to guess your password from elsewhere can't lock you out. After 50 failed logins to the same account from different addresses, each address gets only 3 tries instead of 20. Nobody who is already logged in is affected.
+
+For this, the app has to see the addresses of your visitors. Sometimes they all seem to come from the same one, and then one person's failed logins make everyone else wait too, for up to 5 minutes at a time:
+
+- Behind a reverse proxy, the app sees the address of the proxy until you set [`TRUSTED_PROXIES`](#reverse-proxy).
+- With Docker Desktop, and with ports that Docker Swarm publishes in its usual way, even a proxy in a container only sees an address of Docker itself. In a Swarm, publishing the proxy's ports with `mode: host` avoids that.
+
+Restarting the web app clears the counts. Each copy of the web app has its own, so the three copies in `docker-stack.yml` together allow up to three times as many tries.
+
+### Reverse Proxy
+
+A reverse proxy, such as Nginx, Caddy or Traefik, can make the app available over HTTPS. It tells the app the address of each visitor in the header `X-Forwarded-For`, and that they use HTTPS in `X-Forwarded-Proto`. Anyone can send these headers, so the app ignores them unless they come from an address in `TRUSTED_PROXIES`. If you don't set it:
+
+- everyone shares one limit for [failed logins](#logging-in-and-out), and the log shows the proxy's address
+- the login cookie isn't restricted to HTTPS
+- logging in with `AUTH_MODE=OIDC` fails, because the app sends the login service an address with `http://`
+
+This example runs Nginx next to the app. In your `docker-compose.yml`, remove `ports` from the web app, so that nobody can go around the proxy, and add the proxy with a fixed address. For that, the network needs a fixed range. Choose one that you don't use anywhere else:
+```yaml
+services:
+  # ...
+  proxy:
+    image: nginx:alpine
+    ports:
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certificates:/certificates:ro
+    depends_on:
+      - smsviewer
+    networks:
+      default:
+        ipv4_address: 172.30.80.10
+    restart: unless-stopped
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.80.0/24
+```
+Put the proxy's address in your `.env` file:
+```bash
+TRUSTED_PROXIES=172.30.80.10
+```
+If your `docker-compose.yml` is from an older version, also add this to the environment of the web app:
+```yaml
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+```
+And put this in `nginx.conf`:
+```nginx
+server {
+    listen 443 ssl;
+    server_name sms.example.com;
+    ssl_certificate /certificates/fullchain.pem;
+    ssl_certificate_key /certificates/privkey.pem;
+    client_max_body_size 4100m; # a little more than MAX_UPLOAD_GB
+
+    location / {
+        proxy_pass http://smsviewer:8000;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+Caddy and Traefik send both headers without any settings.
+
+If you already have a proxy, open the app through it and look in the app's log. It names the address that the headers came from. Check that this is your proxy, and set `TRUSTED_PROXIES` to it. If the proxy runs on the same computer but outside Docker, that is the address of Docker's network, which other visitors can have too. Publish the app's port as `127.0.0.1:8000:8000` then, so that only this computer can reach it.
+
+If there are several proxies in a row, list them all. Names don't work, only addresses such as `172.18.0.2` and networks such as `172.18.0.0/16`. Only list a network if no visitor can have an address in it, because the app believes whatever is sent from there. The app doesn't start if it can't read the list.
+
+From then on, always open the app through the proxy. A browser that is logged in over HTTPS can't also log in without it at the same host name. With Google Drive, change `OAUTH_REDIRECT_URI` to the new address too.
 
 ### Running Without Login
 
@@ -383,12 +463,12 @@ If you [run the app without login](#running-without-login), anyone who can reach
 
 ## Testing the MCP Server
 
-This application includes a built-in Model Context Protocol (MCP) server.
+This application includes a built-in Model Context Protocol (MCP) server. An AI assistant needs an [API token](#api-tokens) to use it. The token decides whose messages the assistant can read.
 
 ### 1. Local Connection (Same Machine)
-If your AI assistant is running on the same machine as your Docker container, you can instruct it to execute the MCP server directly via `docker exec`.
+If your AI assistant is running on the same machine as your Docker container, it can start the MCP server itself with `docker exec`.
 
-Add the following to your MCP settings file (e.g., `claude_desktop_config.json`):
+Add the following to your MCP settings file (e.g., `claude_desktop_config.json`), with your token in the `env` block. Then restart the assistant.
 ```json
 {
   "mcpServers": {
@@ -397,38 +477,64 @@ Add the following to your MCP settings file (e.g., `claude_desktop_config.json`)
       "args": [
         "exec",
         "-i",
+        "-u",
+        "appuser",
+        "-e",
+        "MCP_API_TOKEN",
         "smsviewer",
         "python",
-        "-c",
-        "from app.core.mcp_server import mcp; mcp.run()"
-      ]
+        "-m",
+        "app.mcp"
+      ],
+      "env": {
+        "MCP_API_TOKEN": "mcp_YOUR_TOKEN_HERE"
+      }
     }
   }
 }
 ```
+
+`smsviewer` is the name of the container. If yours has another name, as with Docker Swarm, `docker ps` shows it.
+
+If the assistant can't connect, look in its log for the MCP server. If something is wrong with the token, it says what, and how to fix it.
 
 ### 2. Remote Network Connection (via SSH)
-If you are hosting SMS Web Viewer on a separate local network server (e.g., a NAS or a Raspberry Pi) and want to connect your local AI assistant to it, you can bridge the `stdio` connection over SSH. Note: You must have passwordless SSH keys configured between your local machine and the server.
+If you are hosting SMS Web Viewer on a separate local network server (e.g., a NAS or a Raspberry Pi) and want to connect your local AI assistant to it, you can bridge the `stdio` connection over SSH. Note: You must have passwordless SSH keys configured between your local machine and the server, and your user on the server must be allowed to run `docker`. Connect once by hand first, to confirm that it is the right server.
 
-```json
-{
-  "mcpServers": {
-    "sms-viewer-remote": {
-      "command": "ssh",
-      "args": [
-        "user@192.168.1.100",
-        "docker",
-        "exec",
-        "-i",
-        "smsviewer",
-        "python",
-        "-c",
-        "\"from app.core.mcp_server import mcp; mcp.run()\""
-      ]
-    }
-  }
-}
-```
+SSH doesn't pass on an `env` block, so the token goes in a file on the server:
+
+1. On the server, create a file named `smsviewer-mcp.env` in your home folder, with this line:
+   ```
+   MCP_API_TOKEN=mcp_YOUR_TOKEN_HERE
+   ```
+2. Make sure that no other user can read it:
+   ```bash
+   chmod 600 smsviewer-mcp.env
+   ```
+3. On your local machine, add the following to your MCP settings file. Then restart the assistant.
+   ```json
+   {
+     "mcpServers": {
+       "sms-viewer-remote": {
+         "command": "ssh",
+         "args": [
+           "user@192.168.1.100",
+           "docker",
+           "exec",
+           "-i",
+           "-u",
+           "appuser",
+           "--env-file",
+           "smsviewer-mcp.env",
+           "smsviewer",
+           "python",
+           "-m",
+           "app.mcp"
+         ]
+       }
+     }
+   }
+   ```
 
 ### 3. Remote Network Connection (via SSE)
 If your AI Client supports **SSE (Server-Sent Events)** natively (such as the official `@modelcontextprotocol/inspector` or Roo Code), you do not need SSH. You can connect directly over HTTP using an [API token](#api-tokens).
@@ -439,7 +545,7 @@ If your AI Client supports **SSE (Server-Sent Events)** natively (such as the of
 
 If you [run the app without login](#running-without-login), it only answers at this address if you add `192.168.1.100` to `TRUSTED_HOSTS`.
 
-The web API and MCP accept the same tokens. A token is refused once it expires, is revoked, or its user is deleted. MCP messages sent with it are refused at once, and its open connections end within about 5 seconds. A connection accepts messages only with the token that opened it.
+The web API and MCP accept the same tokens. A token is refused once it expires, is revoked, or its user is deleted. MCP messages sent with it are refused at once, and its open connections end within about 5 seconds, also those over `docker exec` and SSH. A connection accepts messages only with the token that opened it.
 
 ### 4. LM Studio Example (SSE)
 To connect LM Studio to your SMS Web Viewer's MCP server over the local network using an API Token:
@@ -461,11 +567,16 @@ To connect LM Studio to your SMS Web Viewer's MCP server over the local network 
 
 Available Tools:
 - `query_contacts`: Look up contacts by name or phone number.
+- `get_recent_active_contacts`: List the contacts with the most recent messages.
 - `search_messages`: Perform a full-text search across all messages.
 - `get_conversation_context`: Retrieve recent messages with a specific number.
+- `get_messages_by_date_range`: Retrieve the messages with a specific number between two dates.
 - `get_conversation_text`: Retrieve raw chat logs specifically formatted for LLM summarization.
+- `get_media_attachment`: Open a picture from a message.
 - `get_communication_frequency`: Get monthly message volume statistics.
 - `get_call_stats`: Summarize call history (duration, missed vs. answered).
+- `get_database_stats`: Count the stored messages and calls, and show how the last sync went.
+- `trigger_background_sync`: Start a sync with Google Drive.
 
 ## Running the tests
 
@@ -496,7 +607,7 @@ In PowerShell, set the address first with `$env:TEST_DATABASE_URL = "postgresql+
 
 Tests listed as `XFAIL` describe known bugs, each with its issue number. When you fix one, the run fails until you remove its `known_bug` marker in `tests/test_known_bugs.py`.
 
-Every pull request runs the tests on both databases and checks that the Docker image builds.
+Every pull request runs the tests on both databases, and checks that the Docker image builds and that no installed package has a known security advisory. Advisories that don't apply to this app are listed in `.github/workflows/tests.yml`, each with the reason.
 
 ## Credits
 

@@ -227,8 +227,9 @@ def test_every_documented_setup_has_login_on(name):
     assert web_app["AUTH_MODE"] == "${AUTH_MODE:-BASIC}"
     assert web_app["ADMIN_PASSWORD"] == "${ADMIN_PASSWORD:-}"
     assert web_app["TRUSTED_HOSTS"] == "${TRUSTED_HOSTS:-}"
+    assert web_app["TRUSTED_PROXIES"] == "${TRUSTED_PROXIES:-}"
     # Only the web app needs these. Docker secrets are the better way to give a key to a Swarm service
-    assert worker.keys().isdisjoint({"AUTH_MODE", "SECRET_KEY", "ADMIN_PASSWORD", "TRUSTED_HOSTS"})
+    assert worker.keys().isdisjoint({"AUTH_MODE", "SECRET_KEY", "ADMIN_PASSWORD", "TRUSTED_HOSTS", "TRUSTED_PROXIES"})
     assert ("SECRET_KEY" in web_app) == (name != "docker-stack.yml")
 
 
