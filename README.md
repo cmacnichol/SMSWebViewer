@@ -51,6 +51,7 @@ services:
       SECRET_KEY: ${SECRET_KEY:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       TRUSTED_HOSTS: ${TRUSTED_HOSTS:-}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       # The worker below reuses these settings
       <<: &settings
         DATABASE_URL: sqlite+aiosqlite:////data/smsviewer.db
@@ -172,6 +173,7 @@ You can configure the application by passing environment variables either via an
 - `SECRET_KEY` - The private key that signs logins. Required unless `AUTH_MODE` is `NONE`. See [Signing Key](#signing-key).
 - `ADMIN_PASSWORD` - The first password of the user `admin`, at least 8 characters (default: a random one, shown in the log). See [First Login](#first-login).
 - `TRUSTED_HOSTS` - The host names at which the app answers without login, separated by commas (default: `localhost,127.0.0.1,[::1]`). Only used if `AUTH_MODE` is `NONE`. See [Running Without Login](#running-without-login).
+- `TRUSTED_PROXIES` - The addresses or networks of your reverse proxy, separated by commas (default: none). Set it if you use one. See [Reverse Proxy](#reverse-proxy).
 
 ### Signing Key
 
@@ -206,6 +208,84 @@ docker restart smsviewer
 docker logs smsviewer
 ```
 If you use the Docker Compose example above, write `docker-compose` instead of `docker` in these commands. With PostgreSQL, run the `UPDATE` statement in your database instead of the first command.
+
+### Logging In and Out
+
+A login lasts 7 days. **Logout** ends it before that. **Change Password** also ends your logins on all other devices, and **Logout Everywhere** ends all of them, including the one you are using. Your [API tokens](#api-tokens) keep working in each case. To stop one, revoke it.
+
+Whoever fails to log in 20 times within 5 minutes has to wait until those 5 minutes are over. The page says how long that is. The app counts this for each address, so someone who tries to guess your password from elsewhere can't lock you out. After 50 failed logins to the same account from different addresses, each address gets only 3 tries instead of 20. Nobody who is already logged in is affected.
+
+For this, the app has to see the addresses of your visitors. Sometimes they all seem to come from the same one, and then one person's failed logins make everyone else wait too, for up to 5 minutes at a time:
+
+- Behind a reverse proxy, the app sees the address of the proxy until you set [`TRUSTED_PROXIES`](#reverse-proxy).
+- With Docker Desktop, and with ports that Docker Swarm publishes in its usual way, even a proxy in a container only sees an address of Docker itself. In a Swarm, publishing the proxy's ports with `mode: host` avoids that.
+
+Restarting the web app clears the counts. Each copy of the web app has its own, so the three copies in `docker-stack.yml` together allow up to three times as many tries.
+
+### Reverse Proxy
+
+A reverse proxy, such as Nginx, Caddy or Traefik, can make the app available over HTTPS. It tells the app the address of each visitor in the header `X-Forwarded-For`, and that they use HTTPS in `X-Forwarded-Proto`. Anyone can send these headers, so the app ignores them unless they come from an address in `TRUSTED_PROXIES`. If you don't set it:
+
+- everyone shares one limit for [failed logins](#logging-in-and-out), and the log shows the proxy's address
+- the login cookie isn't restricted to HTTPS
+- logging in with `AUTH_MODE=OIDC` fails, because the app sends the login service an address with `http://`
+
+This example runs Nginx next to the app. In your `docker-compose.yml`, remove `ports` from the web app, so that nobody can go around the proxy, and add the proxy with a fixed address. For that, the network needs a fixed range. Choose one that you don't use anywhere else:
+```yaml
+services:
+  # ...
+  proxy:
+    image: nginx:alpine
+    ports:
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certificates:/certificates:ro
+    depends_on:
+      - smsviewer
+    networks:
+      default:
+        ipv4_address: 172.30.80.10
+    restart: unless-stopped
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.80.0/24
+```
+Put the proxy's address in your `.env` file:
+```bash
+TRUSTED_PROXIES=172.30.80.10
+```
+If your `docker-compose.yml` is from an older version, also add this to the environment of the web app:
+```yaml
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+```
+And put this in `nginx.conf`:
+```nginx
+server {
+    listen 443 ssl;
+    server_name sms.example.com;
+    ssl_certificate /certificates/fullchain.pem;
+    ssl_certificate_key /certificates/privkey.pem;
+    client_max_body_size 4100m; # a little more than MAX_UPLOAD_GB
+
+    location / {
+        proxy_pass http://smsviewer:8000;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+Caddy and Traefik send both headers without any settings.
+
+If you already have a proxy, open the app through it and look in the app's log. It names the address that the headers came from. Check that this is your proxy, and set `TRUSTED_PROXIES` to it. If the proxy runs on the same computer but outside Docker, that is the address of Docker's network, which other visitors can have too. Publish the app's port as `127.0.0.1:8000:8000` then, so that only this computer can reach it.
+
+If there are several proxies in a row, list them all. Names don't work, only addresses such as `172.18.0.2` and networks such as `172.18.0.0/16`. Only list a network if no visitor can have an address in it, because the app believes whatever is sent from there. The app doesn't start if it can't read the list.
+
+From then on, always open the app through the proxy. A browser that is logged in over HTTPS can't also log in without it at the same host name. With Google Drive, change `OAUTH_REDIRECT_URI` to the new address too.
 
 ### Running Without Login
 

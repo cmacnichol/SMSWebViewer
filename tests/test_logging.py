@@ -31,7 +31,7 @@ async def startup_and_print_port(server, sockets=None):
     print(server.servers[0].sockets[0].getsockname()[1], flush=True)
 
 uvicorn.Server.startup = startup_and_print_port
-uvicorn.main(["app.main:app", "--port", "0"])
+uvicorn.main(["app.main:app", "--port", "0", "--no-proxy-headers"])
 """
 
 # Writes some lines to the log of the web app, and prints how long the slowest took

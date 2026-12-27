@@ -558,6 +558,14 @@
                   ><i class="fas fa-sign-out-alt fa-fw"></i> Logout</a
                 >
               </li>
+              <li>
+                <a
+                  class="dropdown-item text-danger"
+                  href="#"
+                  id="btn-logout-everywhere"
+                  ><i class="fas fa-globe fa-fw"></i> Logout Everywhere</a
+                >
+              </li>
             </ul>
           </div>
           <button
@@ -1048,7 +1056,9 @@
                   required
                   autocomplete="new-password"
                 />
-                <div class="form-text">Minimum 8 characters.</div>
+                <div class="form-text">
+                  Minimum 8 characters. This logs you out on your other devices.
+                </div>
               </div>
               <button type="submit" class="btn btn-primary w-100">
                 Update Password

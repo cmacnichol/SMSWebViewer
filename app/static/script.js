@@ -1261,6 +1261,19 @@ document.getElementById('btn-logout')?.addEventListener('click', async (e) => {
     window.location.reload();
 });
 
+document.getElementById('btn-logout-everywhere')?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    if (!confirm('Log out on all your devices, including this one? Your API tokens keep working.')) return;
+    try {
+        const res = await originalFetch(`${API_BASE}/user/logout-everywhere`, { method: 'POST' });
+        // If this login has already ended, the page asks for a new one
+        if (!res.ok && res.status !== 401) throw new Error(await readApiError(res));
+        window.location.reload();
+    } catch (e) {
+        alert('You are still logged in: ' + e.message);
+    }
+});
+
 const tokensModalEl = document.getElementById('tokensModal');
 if (tokensModalEl) {
     tokensModalEl.addEventListener('show.bs.modal', loadTokens);
@@ -1431,6 +1444,7 @@ document.getElementById('btn-copy-token')?.addEventListener('click', async () =>
             }
             if (me.auth_mode === 'NONE') {
                 document.getElementById('btn-logout').style.display = 'none';
+                document.getElementById('btn-logout-everywhere').style.display = 'none';
                 document.querySelector('[data-bs-target="#passwordModal"]').style.display = 'none';
             }
         } else {

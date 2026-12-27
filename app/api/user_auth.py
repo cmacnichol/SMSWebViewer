@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 import uuid
@@ -6,25 +7,29 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from authlib.integrations.starlette_client import OAuth
 
 from app.core.config import MIN_PASSWORD_LENGTH, get_settings
 from app.core.database import get_session
+from app.core.login_limits import count_failed_login
 from app.core.security import (
     as_utc,
-    create_access_token,
     is_expired,
     verify_password,
     get_current_user,
     get_password_hash,
     get_user_choosing_password,
+    login_session_id,
     must_change_password,
+    refuse_api_token,
+    start_login_session,
 )
 from pydantic import BaseModel, Field
 from app.models.user import User
 from app.models.api_token import ApiToken
+from app.models.login_session import LoginSession
 from app.models.call import Call
 from app.models.mms import MMS, MMSPart
 from app.models.sms import SMS
@@ -65,6 +70,7 @@ class CreateTokenRequest(BaseModel):
 
 @router.post("/login")
 async def login_basic(
+    request: Request,
     response: Response,
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: AsyncSession = Depends(get_session)
@@ -73,26 +79,27 @@ async def login_basic(
     if settings.AUTH_MODE.upper() != "BASIC":
         raise HTTPException(status_code=400, detail="Basic auth is not enabled")
         
+    address = request.client.host
+    # Shortened so that nobody can fill the log without logging in
+    attempt = f"from {address} for username: {form_data.username[:100]}"
+    try:
+        take_back = count_failed_login(address, form_data.username)
+    except HTTPException:
+        logger.warning(f"Too many failed logins, so refused Basic Auth login attempt {attempt}")
+        raise
+
     res = await db.execute(select(User).where(User.username == form_data.username))
     user = res.scalar()
-    
-    if not user or not verify_password(form_data.password, user.password_hash):
-        # Shortened so that nobody can fill the log without logging in
-        logger.warning(f"Failed Basic Auth login attempt for username: {form_data.username[:100]}")
+    # Give the database connection back, because checking many passwords at once can take a while
+    await db.commit()
+
+    if not await asyncio.to_thread(verify_password, form_data.password, user.password_hash if user else None):
+        logger.warning(f"Failed Basic Auth login attempt {attempt}")
         raise HTTPException(status_code=400, detail="Incorrect username or password")
-        
-    logger.info(f"User {user.username} logged in successfully via Basic Auth.")
-    # Create token
-    access_token = create_access_token(data={"sub": user.id}, expires_delta=timedelta(days=7))
-    
-    # Set HTTP-Only cookie
-    response.set_cookie(
-        key="access_token",
-        value=access_token,
-        httponly=True,
-        max_age=7 * 24 * 60 * 60,  # 7 days
-        samesite="lax",
-    )
+    take_back()
+
+    await start_login_session(request, response, user, db)
+    logger.info(f"User {user.username} logged in successfully via Basic Auth from {address}.")
     return {"message": "Logged in successfully"}
 
 
@@ -135,26 +142,40 @@ async def auth_oidc_callback(request: Request, db: AsyncSession = Depends(get_se
         await db.refresh(user)
         logger.info(f"Auto-provisioned new OIDC user: {email}")
         
-    logger.info(f"User {user.username} logged in successfully via OIDC.")
-    # Create session cookie
-    access_token = create_access_token(data={"sub": user.id}, expires_delta=timedelta(days=7))
-    
     response = RedirectResponse(url="/")
-    response.set_cookie(
-        key="access_token",
-        value=access_token,
-        httponly=True,
-        max_age=7 * 24 * 60 * 60,
-        samesite="lax",
-    )
+    await start_login_session(request, response, user, db)
+    logger.info(f"User {user.username} logged in successfully via OIDC from {request.client.host}.")
     return response
 
 
+def _delete_login_cookie(request: Request, response: Response) -> None:
+    response.delete_cookie("access_token", httponly=True, samesite="lax", secure=request.url.scheme == "https")
+
+
 @router.post("/logout")
-async def logout(response: Response):
-    """Clear session cookie."""
-    response.delete_cookie("access_token", httponly=True, samesite="lax")
+async def logout(request: Request, response: Response, db: AsyncSession = Depends(get_session)):
+    """End this login, on the server and in the browser."""
+    await refuse_api_token(request, db)
+    if session_id := login_session_id(request):
+        await db.execute(delete(LoginSession).where(LoginSession.id == session_id))
+        await db.commit()
+    _delete_login_cookie(request, response)
     return {"message": "Logged out successfully"}
+
+
+@router.post("/logout-everywhere")
+async def logout_everywhere(
+    request: Request,
+    response: Response,
+    current_user: User = Depends(get_user_choosing_password),
+    db: AsyncSession = Depends(get_session)
+):
+    """End all logins of the current user, also this one. API tokens keep working."""
+    await db.execute(delete(LoginSession).where(LoginSession.user_id == current_user.id))
+    await db.commit()
+    _delete_login_cookie(request, response)
+    logger.info(f"User {current_user.username} logged out everywhere.")
+    return {"message": "Logged out everywhere"}
 
 
 @router.get("/me")
@@ -173,18 +194,30 @@ async def get_me(current_user: User = Depends(get_user_choosing_password)):
 @router.put("/password")
 async def change_password(
     req: ChangePasswordRequest,
+    request: Request,
     current_user: User = Depends(get_user_choosing_password),
     db: AsyncSession = Depends(get_session)
 ):
-    """Change password for the current user."""
-    if not current_user.password_hash or not verify_password(req.current_password, current_user.password_hash):
+    """Change password for the current user, and end all their other logins."""
+    old_hash = current_user.password_hash
+    if not await asyncio.to_thread(verify_password, req.current_password, old_hash):
         raise HTTPException(status_code=400, detail="Incorrect current password")
-    if verify_password(req.new_password, current_user.password_hash):
+    if await asyncio.to_thread(verify_password, req.new_password, old_hash):
         raise HTTPException(status_code=400, detail="The new password must be different from the current one")
         
-    current_user.password_hash = get_password_hash(req.new_password)
-    current_user.must_change_password = False
-    db.add(current_user)
+    new_hash = await asyncio.to_thread(get_password_hash, req.new_password)
+    changed = await db.execute(
+        update(User)
+        .where(User.id == current_user.id, User.password_hash == old_hash)
+        .values(password_hash=new_hash, must_change_password=False)
+    )
+    if not changed.rowcount:  # it was changed from another device in the meantime, which ended this login
+        raise HTTPException(status_code=400, detail="Incorrect current password")
+    await db.execute(
+        delete(LoginSession).where(
+            LoginSession.user_id == current_user.id, LoginSession.id.is_distinct_from(login_session_id(request))
+        )
+    )
     await db.commit()
     return {"message": "Password updated successfully"}
 
@@ -256,7 +289,7 @@ async def delete_user(
     # memory. Attachments go first: SQLite wouldn't delete them along with their messages.
     mms_ids = select(MMS.id).where(MMS.user_id == user_id)
     await db.execute(delete(MMSPart).where(MMSPart.mms_id.in_(mms_ids)))
-    for model in (MMS, SMS, Call):
+    for model in (MMS, SMS, Call, LoginSession):
         await db.execute(delete(model).where(model.user_id == user_id))
     await db.delete(target_user)
     await db.commit()
