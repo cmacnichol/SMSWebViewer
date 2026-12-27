@@ -84,22 +84,11 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from mcp.server.sse import SseServerTransport
 
-from app.core.database import async_session_maker
-from app.core.mcp_server import mcp_is_global, mcp_user_id
-from app.core.security import check_api_token, get_current_user
-
-# How long a connection that only listens can outlast its token. Messages are refused at once.
-MCP_RECHECK_SECONDS = 5
+from app.core.mcp_server import MCP_RECHECK_SECONDS, check_mcp_token, use_access
+from app.core.security import get_current_user
 
 # The open connections by id, each with what check_mcp_token returned when it was opened
 mcp_connections = {}
-
-
-async def check_mcp_token(request: Request) -> tuple:
-    """Return the token's id, owner and scope, or refuse the request the way the web API does."""
-    async with async_session_maker() as db:
-        api_token, user = await check_api_token(request, db)
-        return api_token.id, user.id, api_token.is_global
 
 
 async def sse_asgi_app(scope, receive, send):
@@ -110,21 +99,19 @@ async def sse_asgi_app(scope, receive, send):
 
     request = Request(scope, receive, send)
     access = await check_mcp_token(request)
-    # The tools run with the values set here, not with those of the request that posts a message
-    _, user_id, is_global = access
-    mcp_user_id.set(user_id)
-    mcp_is_global.set(is_global)
+    _, user_id, _ = access
     logger.info(f"MCP client connected successfully via SSE (Token belonging to User ID: {user_id})")
 
     connection_id = uuid.uuid4().hex
     transport = SseServerTransport(f"/mcp/messages/{connection_id}")
 
     async def serve():
-        async with transport.connect_sse(scope, receive, send) as streams:
-            await mcp._mcp_server.run(
+        # Without the root_path, which is where this function is mounted, because messages go to another address
+        async with transport.connect_sse(scope | {"root_path": ""}, receive, send) as streams:
+            await mcp._lowlevel_server.run(
                 streams[0],
                 streams[1],
-                mcp._mcp_server.create_initialization_options(),
+                mcp._lowlevel_server.create_initialization_options(),
             )
 
     async def may_continue():
@@ -163,6 +150,8 @@ async def messages_asgi_app(scope, receive, send):
     # Only the token that opened the connection may use it, and only while its owner and scope are the same
     if opened_with != access:
         raise HTTPException(status_code=404, detail="Could not find session")
+    # A tool runs with the values that are set in the request that posts its message, not in the one above
+    use_access(access)
     await transport.handle_post_message(scope, receive, send)
 
 app.mount("/mcp/messages", messages_asgi_app)

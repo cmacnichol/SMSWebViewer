@@ -75,7 +75,7 @@ os.environ.update(
     ALEMBIC_CONFIG=str(REPO / "alembic.ini"),
 )
 
-# The app, and the MCP library it uses, look for `.env` in the working directory when imported
+# The app looks for `.env` in the working directory when imported
 with contextlib.chdir(SANDBOX):
     from app.core import login_limits, security
     from app.core.database import engine

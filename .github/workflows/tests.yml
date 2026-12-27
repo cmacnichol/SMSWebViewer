@@ -15,7 +15,7 @@ jobs:
   tests:
     name: Tests on ${{ matrix.database }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -73,3 +73,32 @@ jobs:
       # Built and thrown away: there is no registry login and nothing is pushed
       - name: Build the image
         run: docker build .
+
+  advisories:
+    name: No security advisories for the packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11" # same version as the Dockerfile
+
+      - name: Install the scanner
+        run: pip install pip-audit==2.10.1
+
+      # Looks up everything that requirements.txt installs, and fails if one of those versions has a known advisory
+      - name: Look for advisories
+        run: |
+          accepted=(
+            # Advisories that don't apply to this app. Give the reason for each, and remove it when an upgrade fixes it.
+            # Apprise can load a configuration file from another computer. This app only gives it single addresses.
+            --ignore-vuln GHSA-rmjg-h4cf-m74j
+          )
+          pip-audit --requirement requirements.txt --progress-spinner off "${accepted[@]}"

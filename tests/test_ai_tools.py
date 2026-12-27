@@ -1,10 +1,12 @@
 """The AI (MCP) tools, called over the network with an API token."""
 
 import base64
+import re
 import time
 
 import pytest
 
+from tests.conftest import REPO
 from tests.support import ADA, BACKUPS, BEN, DANA, ai_client, get_json
 
 pytestmark = pytest.mark.usefixtures("admin_backup", "regular_user_backup")
@@ -24,7 +26,7 @@ def regular_users_ai(live_app, regular_user):
 
 
 def test_all_tools_are_offered(ai):
-    assert ai.tool_names() >= {
+    tools = {
         "query_contacts",
         "search_messages",
         "get_conversation_context",
@@ -37,6 +39,9 @@ def test_all_tools_are_offered(ai):
         "get_communication_frequency",
         "trigger_background_sync",
     }
+    assert ai.tool_names() == tools
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    assert set(re.findall("^- `([a-z_]+)`: ", readme, re.MULTILINE)) == tools
 
 
 def test_finding_contacts(ai):
@@ -50,6 +55,13 @@ def test_searching_messages(ai):
     assert (sms["address"], sms["direction"]) == (ADA, "received")
     (mms,) = ai.records("search_messages", query="this view")
     assert (mms["type"], mms["address"]) == ("mms", ADA)
+
+
+def test_searching_for_digits(ai):
+    (ada,) = ai.records("query_contacts", search=ADA.removeprefix("+"))
+    assert ada["contact_name"] == "Ada Example"
+    (code,) = ai.records("search_messages", query="000000")
+    assert code["body"] == "G-000000 is your made-up code."
 
 
 def test_reading_a_conversation(ai):
@@ -75,7 +87,7 @@ def test_opening_an_image(ai):
 
     (image,) = ai.call("get_media_attachment", mms_id=attachment["mms_id"], part_id=attachment["part_id"])
 
-    assert (image.type, image.mimeType) == ("image", "image/png")
+    assert (image.type, image.mime_type) == ("image", "image/png")
     assert image.data in (BACKUPS / "messages.xml").read_text(encoding="utf-8")
     assert base64.b64decode(image.data).startswith(b"\x89PNG")
 
