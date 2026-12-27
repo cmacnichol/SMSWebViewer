@@ -5,14 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.0.0] - 2026-12-26
+## [2.0.0] - 2026-12-27
 
 This version turns login on by default and changes the database. Most installs need a new setting before it starts, so read the upgrade steps first.
 
 ### Upgrading from 1.x
 
 1. **Decide whether people have to log in.** Earlier versions let everyone in unless you set `AUTH_MODE`. Now login is on unless you turn it off.
-   - **With login (recommended):** Set `AUTH_MODE=BASIC`, and give the web app a private `SECRET_KEY`, which signs logins. Create one with `openssl rand -hex 32`. The app doesn't start if the key is missing, shorter than 32 characters, or an example that was published with this project. A new key logs everyone out once.
+   - **With login (recommended):** Set `AUTH_MODE=BASIC`, and give the web app a private `SECRET_KEY`, which signs logins. Create one with `openssl rand -hex 32`. The app doesn't start if the key is missing, shorter than 32 characters, or an example that was published with this project.
    - **Without login:** Set `AUTH_MODE=NONE`. Choose this only if you alone use the app, on the computer it runs on, and publish its port as `127.0.0.1:8000:8000`. The app now answers only at `localhost`, `127.0.0.1` and `[::1]`. To use another name or address, add it to `TRUSTED_HOSTS`. The [README](README.md#running-without-login) explains the risks.
 2. **Stop the web app and the worker, then back up the database.** With SQLite, copy the whole `data` folder. With PostgreSQL, use `pg_dump`. Earlier versions can't open an upgraded database, so you need this backup if you want to go back.
 3. **Update your Compose file** if you wrote your own. The [README](README.md#docker-compose) has a complete example.
@@ -21,6 +21,7 @@ This version turns login on by default and changes the database. Most installs n
    - Add the `worker` service if it is missing. Without it, scheduled syncs don't run.
    - Give the web app and the worker the same `DEFAULT_COUNTRY_CODE`. If they differ, messages can be stored twice.
    - Set `start_period: 10m` in both health checks, so that Docker allows for a slow database upgrade.
+   - If the app is behind a reverse proxy, pass `TRUSTED_PROXIES` on to the web app, and set it to the proxy's address. The [README](README.md#reverse-proxy) explains how. Without it, everyone shares one limit for failed logins, and the app doesn't know that visitors use HTTPS.
    - If you send notifications to a service on your own network, such as ntfy or Gotify, set `ALLOW_PRIVATE_NOTIFICATION_ADDRESSES=true` for both. This includes Tailscale addresses.
 4. **Check your secrets if you use Docker Swarm.** The app now reads them, and a secret wins over an environment variable. It therefore uses the database in your `database_url` secret, which earlier versions ignored.
 5. **Start the new version** and open its start address, such as `http://localhost:8000`. If the top of the page still says v1.3.4, reload it.
@@ -28,26 +29,34 @@ This version turns login on by default and changes the database. Most installs n
 
 The image tag `latest` now stands for this version. The tags `1` and `1.3` stay at 1.3.4.
 
+If you already used login, everyone has to log in once more after the upgrade.
+
 What you may notice afterwards:
 
 - **Scripts that use an API token** get error 403 if they do more than read messages or start a sync. To upload backups or manage the app, they have to [log in with a password](README.md#api-tokens) instead. Existing tokens otherwise work as before, and those without an expiry date still have none.
+- **Senders with a name**, such as `GOOGLE`, or with an email address move to conversations of their own, also those you imported before. Scripts and AI assistants find them under that name, for example `BANK24` instead of `24`.
+- **Scripts that read CSV exports** need a change, because the files have a [new format](README.md#exports): tabs between the values, and UTF-16 text.
+- **Scripts that send JSON** have to say so with the header `Content-Type: application/json`.
+- **AI assistants that start the MCP server with `docker exec`**, also over SSH, need a [new command and an API token](README.md#testing-the-mcp-server).
 - **Alerts may start arriving** for notification addresses you saved earlier, because earlier versions couldn't send any. Alerts for failed syncs are on by default.
 - **Outside the US**, the next scheduled sync may add some messages a second time. Earlier versions stored numbers from scheduled syncs under US rules.
 - **With several users**, the next Google Drive sync downloads the backup again, to add messages that were skipped because another user already had them. Each user's copy takes its own space, and AI tokens that cover all users count every copy.
 
 ### Known problems
 
-These are not new in this version:
+This is not new in this version:
 
 - **OIDC login** (`AUTH_MODE=OIDC`) doesn't work ([#38](https://github.com/cmacnichol/SMSWebViewer/issues/38)). Use `BASIC`.
-- **AI assistants that start the MCP server with `docker exec`** get an error from every tool ([#37](https://github.com/cmacnichol/SMSWebViewer/issues/37)). Connect them over the network (SSE) with an API token instead.
 
 ### Added
 
 - **Import progress:** The page shows how far an upload or sync is. If a restart or update cuts one short, the page says so, and you can safely repeat it.
+- **Senders with a name or an email address** each have their own conversation. Before, their name was lost, and most of them shared one that couldn't be opened. Messages without any number are together under "No number".
+- **Drafts, failed and unsent messages** are marked in conversations and search results. CSV and PDF exports and AI assistants name them too, instead of calling them sent.
+- **Logout Everywhere** in the menu ends all your logins, on every device.
 - **Docker secrets:** Private settings can come from Docker secrets, as `docker-stack.yml` always intended.
 - **API tokens** can expire. A new one lasts 90 days unless you choose another lifetime, and the list shows when each expires.
-- **Settings:** `ADMIN_PASSWORD` sets the first password of a new install, and `TRUSTED_HOSTS` the addresses of an install without login. `MAX_UPLOAD_GB` sets the largest upload (default 4). `LOG_LEVEL` now covers both the web app and the worker, and they don't start if its value is invalid. The Compose files also pass on `TZ`, the time zone for sync schedules.
+- **Settings:** `ADMIN_PASSWORD` sets the first password of a new install, `TRUSTED_HOSTS` the addresses of an install without login, and `TRUSTED_PROXIES` the addresses of your reverse proxy. `MAX_UPLOAD_GB` sets the largest upload (default 4). `LOG_LEVEL` now covers both the web app and the worker, and they don't start if its value is invalid. The Compose files also pass on `TZ`, the time zone for sync schedules.
 - **Accessibility:** Contacts and search results can be opened with the keyboard, and buttons and fields have labels for screen readers.
 
 ### Changed
@@ -61,7 +70,8 @@ These are not new in this version:
 - **Scheduled syncs pause** while Google Drive is disconnected, and go on with the same schedule once you reconnect.
 - **Failure alerts** are sent once for each problem, not after every failed sync.
 - **Attachments** other than common photos, videos and audio, including PDFs, now download instead of opening in the browser. The media ZIP uses the right file extensions.
-- **CSV exports:** Text that starts with `=`, `+`, `-` or `@` now has an apostrophe in front, including phone numbers such as `'+14155550101`. Scripts that read these files have to remove it. Excel now shows emoji and accents correctly.
+- **CSV exports** open in Excel with one value in each cell in every region, and show emoji and accents correctly. Text that starts with `=`, `+`, `-` or `@` has an apostrophe in front, including phone numbers such as `'+14155550101`. Scripts that read these files have to remove it.
+- **JSON exports** have a new field, `timestamp`, with the exact time in UTC.
 - **Removed settings:** `SYNC_SCHEDULE` and `RUN_MIGRATIONS` no longer do anything. You can leave them in your files.
 
 ### Fixed
@@ -71,6 +81,9 @@ These are not new in this version:
 - **API tokens** can be created from the web page again.
 - **Global search** shows its results on phones.
 - **Conversations:** Messages keep their line breaks, dark mode covers every dialog, and one readable date label shows while you scroll. Switching contacts quickly always shows the right conversation.
+- **Date labels** show the year.
+- **PDF exports** contain every line of long messages. Emoji, and letters that the PDF's font doesn't have, appear as `[?]`.
+- **AI assistants** can search for text that is only digits, such as part of a phone number. Starting the MCP server with `docker exec` works again.
 - **Your place is kept** in conversations and lists when a sync or upload finishes.
 - **Overlapping imports** no longer store attachments twice, and an interrupted import can be repeated without duplicates or gaps.
 - **Pictures** in a message keep their order on PostgreSQL.
@@ -82,6 +95,9 @@ These are not new in this version:
 ### Security
 
 - **Logins** are signed only with a key that is private to your install.
+- **Logging out** also ends the login on the server, and changing your password ends your logins on all other devices.
+- **Failed logins** are limited: after 20 within 5 minutes, an address has to wait. Nobody who is logged in is affected, and nobody can lock you out from another address.
+- **Behind a reverse proxy**, the app believes the visitor's address and HTTPS only from proxies in `TRUSTED_PROXIES`. Over HTTPS, the browser never sends the login cookie without encryption.
 - **Default passwords** are gone. An account that still has the old one can only choose a new password.
 - **Without login**, the app answers only at addresses you trust, and refuses requests from other websites.
 - **Text** from backups, accounts and servers is always shown exactly as written.
@@ -90,6 +106,7 @@ These are not new in this version:
 - **Uploads** are checked for login and size before anything is stored. Other requests are limited to 64 KB.
 - **Notifications** to private and local network addresses are refused unless you allow them.
 - **Logs** no longer contain message text, searches, Google login codes or notification addresses. Phone numbers and user names can still appear.
+- **The packages** that the app is built on are up to date, and every change to this project is checked against known security advisories.
 
 ## [1.3.4] - 2026-06-08
 
