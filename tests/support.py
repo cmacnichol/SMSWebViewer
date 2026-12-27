@@ -1,12 +1,14 @@
 """Helpers shared by the tests: running the real app, importing backups, calling the AI tools."""
 
 import asyncio
+import functools
 import http.server
 import itertools
 import json
 import logging
 import os
 import re
+import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -17,8 +19,9 @@ import httplib2
 import httpx
 import requests
 import uvicorn
-from mcp import ClientSession
+from mcp import ClientSession, StdioServerParameters
 from mcp.client.sse import sse_client
+from mcp.client.stdio import stdio_client
 
 BACKUPS = Path(__file__).parent / "backups"
 
@@ -261,13 +264,12 @@ class AiClient:
     """Calls the AI (MCP) tools over the network with an API token, as an AI assistant would."""
 
     def __init__(self, app_url: str, token: str):
-        # The trailing slash matters: this MCP client doesn't follow the redirect from /mcp/sse (#37)
-        self._url = f"{app_url}/mcp/sse/"
-        self._headers = {"Authorization": f"Bearer {token}"}
+        url, headers = f"{app_url}/mcp/sse", {"Authorization": f"Bearer {token}"}
+        self._transport = functools.partial(sse_client, url, headers=headers)
 
     def _run(self, action):
         async def connect():
-            async with sse_client(self._url, headers=self._headers) as streams:
+            async with self._transport() as streams:
                 async with ClientSession(*streams) as session:
                     await session.initialize()
                     return await action(session)
@@ -280,7 +282,7 @@ class AiClient:
     def call(self, tool: str, **arguments) -> list:
         """Return the tool's raw content blocks."""
         result = self._run(lambda session: session.call_tool(tool, arguments))
-        assert not result.isError, result.content
+        assert not result.is_error, result.content
         return result.content
 
     def text(self, tool: str, **arguments) -> str:
@@ -289,6 +291,15 @@ class AiClient:
     def records(self, tool: str, **arguments) -> list[dict]:
         """Return the tool's answer as a list of dicts (one item for tools that return one dict)."""
         return [json.loads(block.text) for block in self.call(tool, **arguments)]
+
+
+class LocalAiClient(AiClient):
+    """The same for an AI assistant that starts the tools itself. The README does this inside the container."""
+
+    def __init__(self, token: str):
+        environment = os.environ | {"PYTHONPATH": str(BACKUPS.parent.parent), "MCP_API_TOKEN": token}
+        command = StdioServerParameters(command=sys.executable, args=["-m", "app.mcp"], env=environment)
+        self._transport = functools.partial(stdio_client, command)
 
 
 def ai_client(app: LiveApp, client: httpx.Client, *, is_global: bool = False) -> AiClient:

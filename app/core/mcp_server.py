@@ -4,24 +4,47 @@ import json
 import logging
 import os
 import contextvars
+import functools
 from datetime import datetime
 
-from mcp.server.fastmcp import FastMCP, Image
+from mcp.server.mcpserver import Image, MCPServer
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import selectinload
+from starlette.requests import Request
 
 from app.core.database import async_session_maker
+from app.core.security import check_api_token
 from app.models.call import Call
 from app.models.mms import MMS, MMSPart
 from app.models.sms import SMS
 
 logger = logging.getLogger(__name__)
 
-mcp = FastMCP("SMS Viewer")
+mcp = MCPServer("SMS Viewer")
+# Answer with text only. The package would otherwise add a second copy of every answer, as structured data
+mcp.tool = functools.partial(mcp.tool, structured_output=False)
 
-# Context variables populated by the FastAPI route
+# How long a connection that only listens can outlast its token. Messages are refused at once.
+MCP_RECHECK_SECONDS = 5
+
+# Whose messages the tools read, see use_access()
 mcp_user_id = contextvars.ContextVar("mcp_user_id", default=None)
 mcp_is_global = contextvars.ContextVar("mcp_is_global", default=False)
+
+
+async def check_mcp_token(request: Request) -> tuple:
+    """Return the token's id, owner and scope, or refuse the request the way the web API does."""
+    async with async_session_maker() as db:
+        api_token, user = await check_api_token(request, db)
+        return api_token.id, user.id, api_token.is_global
+
+
+def use_access(access: tuple) -> None:
+    """Let the tools read what this token may read. This lasts until the end of the request or program."""
+    _, user_id, is_global = access
+    mcp_user_id.set(user_id)
+    mcp_is_global.set(is_global)
+
 
 def apply_tenant_filter(stmt, model):
     """Applies the tenant user_id filter if the token is not global."""

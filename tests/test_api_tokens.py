@@ -199,6 +199,14 @@ def test_a_connection_doesnt_outlive_the_rights_it_was_opened_with(
         assert connection.call("get_database_stats")["total_sms"] == 0
 
 
+@pytest.mark.parametrize("address", ["192.168.1.100:8000", "messages.example.com"])
+def test_an_assistant_can_use_any_name_of_the_app(anonymous, token, address):
+    """The token is enough. The MCP package has a check of its own, which would only accept names it is told."""
+    anonymous.headers.update({"Host": address, "Origin": f"https://{address}"})
+    with connect(anonymous, token) as connection:
+        assert connection.call("get_database_stats")["total_sms"] == 0
+
+
 def test_a_connection_ends_when_the_assistant_disconnects(anonymous, token, check_often):
     with connect(anonymous, token) as connection:
         pass

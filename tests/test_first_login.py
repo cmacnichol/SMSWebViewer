@@ -11,7 +11,7 @@ import sys
 import uuid
 
 import pytest
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, iter_route_contexts
 from playwright.sync_api import expect
 from sqlalchemy import update
 
@@ -157,7 +157,12 @@ def _change_password(client, current="admin", new=NEW_PASSWORD):
 
 NEEDS_NO_ACCOUNT = {"/", "/health", "/api/user/login", "/api/user/logout", "/api/user/oidc/login", "/api/user/oidc/callback"}
 ALLOWED_WHEN_MARKED = {"/api/user/me", "/api/user/password"}
-ROUTES = [(method, route.path) for route in app.routes if isinstance(route, APIRoute) for method in sorted(route.methods)]
+ROUTES = [
+    (method, route.path)
+    for route in iter_route_contexts(app.routes)
+    if isinstance(route.original_route, APIRoute)
+    for method in sorted(route.methods)
+]
 
 
 def _answers(client, routes):
