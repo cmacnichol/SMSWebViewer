@@ -20,7 +20,7 @@ from app.models.mms import MMS, MMSPart
 from app.models.sms import SMS
 from app.services.call_status import CALL_STATUSES, UNKNOWN, call_status
 from app.services.contacts import find_contacts, last_active
-from app.services.groups import group_name, members_of
+from app.services.groups import group_name, members_of, sender_name, senders_of
 from app.services.message_status import message_status
 
 logger = logging.getLogger(__name__)
@@ -69,14 +69,27 @@ async def _members(session, normalized_number: str) -> dict:
     return {"members": groups[normalized_number]} if groups else {}
 
 
-async def _with_members(session, normalized_number: str, messages: list[dict]) -> list[dict]:
+def _with_members(members: dict, messages: list[dict]) -> list[dict]:
     """The messages, after an item with the members if they are from a group."""
-    members = await _members(session, normalized_number)
     return [{"type": "group", **members}, *messages] if members and messages else messages
 
 
+async def _senders(session, normalized_number: str, members: dict, mms) -> dict:
+    """Who sent each of these picture messages in this thread, by its id, as far as that is known."""
+    return await senders_of(session, apply_tenant_filter, mms, {normalized_number: members.get("members", [])})
+
+
+def _sent_by(members, message_type: int, sender: dict | None = None) -> dict:
+    """What to add to a message, which is nothing unless it was received in a group."""
+    return {"sender": sender} if members and message_type == 1 else {}
+
+
 def _local_time(date_ms: int | None) -> str | None:
-    return datetime.fromtimestamp(date_ms / 1000).strftime("%Y-%m-%d %H:%M:%S") if date_ms else None
+    """The date in words, or None if there is none or the backup has an impossible one."""
+    try:
+        return datetime.fromtimestamp(date_ms / 1000).strftime("%Y-%m-%d %H:%M:%S") if date_ms else None
+    except (OverflowError, ValueError, OSError):
+        return None
 
 
 @mcp.tool()
@@ -108,7 +121,8 @@ async def query_contacts(search: str) -> list[dict]:
 @mcp.tool()
 async def search_messages(query: str, limit: int = 50) -> list[dict]:
     """Full-text search across all SMS and MMS messages. Query must be 1-500 characters.
-    A message in a group conversation has a list of the group's members.
+    A message in a group conversation has a list of the group's members. If it was received there, it also has its
+    sender, which is null if the backup doesn't tell who that was.
     The status says whether a message was really sent. Drafts and failed messages have the direction "sent" too."""
     if not query or len(query) > 500:
         return [{"error": "Search query must be between 1 and 500 characters."}]
@@ -131,11 +145,13 @@ async def search_messages(query: str, limit: int = 50) -> list[dict]:
         
         mms_stmt = (
             select(
+                MMS.id,
                 MMS.normalized_address,
                 MMS.contact_name,
                 MMS.body,
                 MMS.readable_date,
                 MMS.msg_box,
+                MMS.sender,
             )
             .where(MMS.body.ilike(pattern))
             .order_by(MMS.date_ms.desc())
@@ -145,6 +161,10 @@ async def search_messages(query: str, limit: int = 50) -> list[dict]:
 
         sms_results = (await session.execute(sms_stmt)).all()
         mms_results = (await session.execute(mms_stmt)).all()
+
+        addresses = {r.normalized_address for r in [*sms_results, *mms_results]}
+        groups = await members_of(session, apply_tenant_filter, addresses)
+        senders = await senders_of(session, apply_tenant_filter, mms_results, groups)
 
         results = []
         for r in sms_results:
@@ -157,6 +177,7 @@ async def search_messages(query: str, limit: int = 50) -> list[dict]:
                     "date": r.readable_date,
                     "direction": "received" if r.type == 1 else "sent",
                     "status": message_status(r.type),
+                    **_sent_by(r.normalized_address in groups, r.type),
                 }
             )
         for r in mms_results:
@@ -169,10 +190,10 @@ async def search_messages(query: str, limit: int = 50) -> list[dict]:
                     "date": r.readable_date,
                     "direction": "received" if r.msg_box == 1 else "sent",
                     "status": message_status(r.msg_box),
+                    **_sent_by(r.normalized_address in groups, r.msg_box, senders.get(r.id)),
                 }
             )
         results = results[:limit]
-        groups = await members_of(session, apply_tenant_filter, {r["address"] for r in results})
         for r in results:
             if members := groups.get(r["address"]):
                 r |= {"contact": group_name(members), "members": members}
@@ -183,7 +204,8 @@ async def search_messages(query: str, limit: int = 50) -> list[dict]:
 async def get_conversation_context(
     normalized_number: str, last_n: int = 20
 ) -> list[dict]:
-    """Retrieve the last N messages with a specific number. For a group, the first item lists its members.
+    """Retrieve the last N messages with a specific number. For a group, the first item lists its members, and each
+    message that was received has its sender, which is null if the backup doesn't tell who that was.
     If a message contains media, it will list the attachment IDs which can be retrieved using the get_media_attachment tool.
     The status says whether a message was really sent. Drafts and failed messages have the direction "sent" too.
     """
@@ -209,6 +231,8 @@ async def get_conversation_context(
         mms_stmt = apply_tenant_filter(mms_stmt, MMS)
         mms_results = (await session.execute(mms_stmt)).scalars().all()
 
+        members = await _members(session, normalized_number)
+        senders = await _senders(session, normalized_number, members, mms_results)
         combined = []
         for r in sms_results:
             combined.append({
@@ -218,6 +242,7 @@ async def get_conversation_context(
                 "direction": "received" if r.type == 1 else "sent",
                 "status": message_status(r.type),
                 "date_ms": r.date_ms,
+                **_sent_by(members, r.type),
             })
             
         for r in mms_results:
@@ -237,12 +262,13 @@ async def get_conversation_context(
                 "direction": "received" if r.msg_box == 1 else "sent",
                 "status": message_status(r.msg_box),
                 "date_ms": r.date_ms,
+                **_sent_by(members, r.msg_box, senders.get(r.id)),
                 "attachments": attachments
             })
             
         combined.sort(key=lambda x: x["date_ms"], reverse=True)
         results = combined[:last_n]
-        return await _with_members(session, normalized_number, list(reversed(results)))
+        return _with_members(members, list(reversed(results)))
 
 @mcp.tool()
 async def get_media_attachment(mms_id: int, part_id: int):
@@ -316,7 +342,8 @@ async def get_messages_by_date_range(
     normalized_number: str, start_date_iso: str, end_date_iso: str
 ) -> list[dict]:
     """Retrieve messages with a specific number within a date range. Dates should be ISO format (e.g. 2024-01-01T00:00:00).
-    For a group, the first item lists its members.
+    For a group, the first item lists its members, and each message that was received has its sender, which is null if
+    the backup doesn't tell who that was.
     The status says whether a message was really sent. Drafts and failed messages have the direction "sent" too."""
     try:
         start_dt = datetime.fromisoformat(start_date_iso.replace("Z", "+00:00"))
@@ -346,6 +373,8 @@ async def get_messages_by_date_range(
         mms_stmt = apply_tenant_filter(mms_stmt, MMS)
         mms_results = (await session.execute(mms_stmt)).scalars().all()
 
+        members = await _members(session, normalized_number)
+        senders = await _senders(session, normalized_number, members, mms_results)
         combined = []
         for r in sms_results:
             combined.append({
@@ -355,6 +384,7 @@ async def get_messages_by_date_range(
                 "direction": "received" if r.type == 1 else "sent",
                 "status": message_status(r.type),
                 "date_ms": r.date_ms,
+                **_sent_by(members, r.type),
             })
             
         for r in mms_results:
@@ -374,11 +404,12 @@ async def get_messages_by_date_range(
                 "direction": "received" if r.msg_box == 1 else "sent",
                 "status": message_status(r.msg_box),
                 "date_ms": r.date_ms,
+                **_sent_by(members, r.msg_box, senders.get(r.id)),
                 "attachments": attachments
             })
             
         combined.sort(key=lambda x: x["date_ms"])
-        return await _with_members(session, normalized_number, combined)
+        return _with_members(members, combined)
 
 @mcp.tool()
 async def get_database_stats() -> dict:
@@ -415,7 +446,8 @@ async def get_database_stats() -> dict:
 
 @mcp.tool()
 async def get_conversation_text(normalized_number: str, days: int = 30) -> str:
-    """Retrieve the raw text of the conversation over the last X days. For a group, the first line lists its members.
+    """Retrieve the raw text of the conversation over the last X days. For a group, the first line lists its members,
+    and a message whose sender the backup doesn't tell is from "Unknown sender".
     Useful for feeding into an LLM to generate summaries of the conversation."""
     try:
         now_ms = int(datetime.now().timestamp() * 1000)
@@ -441,6 +473,8 @@ async def get_conversation_text(normalized_number: str, days: int = 30) -> str:
         sms_results = (await session.execute(sms_stmt)).scalars().all()
         mms_results = (await session.execute(mms_stmt)).scalars().all()
         
+        members = await _members(session, normalized_number)
+        senders = await _senders(session, normalized_number, members, mms_results)
         combined = []
         for r in sms_results:
             combined.append({
@@ -449,7 +483,7 @@ async def get_conversation_text(normalized_number: str, days: int = 30) -> str:
                 "readable_date": r.readable_date,
                 "is_me": r.type != 1,
                 "status": message_status(r.type),
-                "contact_name": r.contact_name or r.normalized_address
+                "speaker": sender_name(None) if members else r.contact_name or r.normalized_address
             })
         for r in mms_results:
             combined.append({
@@ -458,21 +492,20 @@ async def get_conversation_text(normalized_number: str, days: int = 30) -> str:
                 "readable_date": r.readable_date,
                 "is_me": r.msg_box != 1,
                 "status": message_status(r.msg_box),
-                "contact_name": r.contact_name or r.normalized_address
+                "speaker": sender_name(senders.get(r.id)) if members else r.contact_name or r.normalized_address
             })
             
         if not combined:
             return f"No messages found in the last {days} days."
             
         combined.sort(key=lambda x: x["date_ms"])
-        members = (await _members(session, normalized_number)).get("members")
         
         lines = []
         if members:
-            people = (f"{m['name']} ({m['address']})" if m["name"] else m["address"] for m in members)
+            people = (f"{m['name']} ({m['address']})" if m["name"] else m["address"] for m in members["members"])
             lines.append(f"Group conversation with {', '.join(people)}")
         for c in combined:
-            speaker = "Me" if c["is_me"] else "A group member" if members else c["contact_name"]
+            speaker = "Me" if c["is_me"] else c["speaker"]
             if c["status"] not in ("Received", "Sent"):
                 speaker += f" ({c['status']})"
             body = c["body"] or "[Media/Empty]"

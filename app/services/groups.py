@@ -35,6 +35,10 @@ def group_name(members: Iterable[Member]) -> str:
     return ", ".join(member["name"] or member["address"] for member in members)
 
 
+def sender_name(sender: Member | None) -> str:
+    return (sender["name"] or sender["address"]) if sender else "Unknown sender"
+
+
 def names_in_backup(address: str, contact_name: str | None) -> dict[str, str]:
     """The names of a group's members by normalized address, as far as the backup tells whose they are.
 
@@ -62,8 +66,7 @@ async def members_of(session: AsyncSession, owned: Owned, addresses: Iterable[st
                 texts[address].append((sent_to, names))
     # Someone has the same name here as in their own thread. If they have none, it comes from their calls
     people = {member for address in texts for member in address.split(GROUP_SEPARATOR)}
-    names = await _own_names(session, owned, people, SMS.normalized_address, MMS.normalized_address)
-    names = await _own_names(session, owned, people - names.keys(), Call.normalized_number) | names
+    names = await _names_of(session, owned, people)
     return {address: list_members(address, of_group, names) for address, of_group in texts.items()}
 
 
@@ -80,6 +83,24 @@ def list_members(address: str, texts: Iterable[tuple[str, str | None]], names: M
     return sorted(members, key=lambda member: (member["name"] is None, (member["name"] or "").casefold(), member["address"]))
 
 
+async def senders_of(
+    session: AsyncSession, owned: Owned, messages: Iterable, groups: dict[str, list[Member]]
+) -> dict[int, Member]:
+    """Who sent each of these picture messages, by its id. Those whose sender isn't known are left out.
+
+    `groups` has the members of the groups that the messages are in, as members_of() returns them.
+    """
+    sent = {message.id: (message.normalized_address, message.sender) for message in messages if message.sender}
+    members = {(group, member["address"]): member for group, people in groups.items() for member in people}
+    # The members of a group can change, so there are messages from people who aren't in the list
+    others = {sender for group, sender in sent.values() if (group, sender) not in members}
+    names = await _names_of(session, owned, others)
+    return {
+        message_id: members.get((group, sender)) or Member(address=sender, name=names.get(sender))
+        for message_id, (group, sender) in sent.items()
+    }
+
+
 async def _listed_members(session: AsyncSession, owned: Owned, chosen: Callable) -> Iterable:
     """How the messages in the chosen groups list the members and their names."""
     listed = (
@@ -89,6 +110,12 @@ async def _listed_members(session: AsyncSession, owned: Owned, chosen: Callable)
         for model in (SMS, MMS)
     )
     return await session.execute(union(*listed))
+
+
+async def _names_of(session: AsyncSession, owned: Owned, people: set[str]) -> dict[str, str]:
+    """The names that these people have in their own threads, or otherwise in their calls, by address."""
+    names = await _own_names(session, owned, people, SMS.normalized_address, MMS.normalized_address)
+    return await _own_names(session, owned, people - names.keys(), Call.normalized_number) | names
 
 
 async def _own_names(session: AsyncSession, owned: Owned, people: Collection[str], *columns) -> dict[str, str]:

@@ -136,11 +136,15 @@ def _part_data(part: ET.Element, number: int) -> bytes | None:
         return None
 
 
+_SENDER = 137  # the type that Android gives the address a picture message came from. The others are of recipients
+
+
 def parse_sms_mms_xml(xml_file: BinaryIO) -> Iterator[dict]:
     """Stream-parse an SMS/MMS backup XML file.
 
     Gives out a dict of raw attributes for each message, in the order of the file.
-    Those of an MMS, and only those, have a list of attachments in "_parts".
+    Those of an MMS, and only those, have a list of attachments in "_parts", and one of addresses in "_senders". That
+    should be a single one, but some phones leave it out, or write a placeholder.
     """
     for elem in _finished_elements(xml_file):
         if elem.tag == "sms":
@@ -193,6 +197,11 @@ def parse_sms_mms_xml(xml_file: BinaryIO) -> Iterator[dict]:
                 "ct_t": _safe_str(elem.get("ct_t")),
                 "contact_name": contact_name,
                 "_parts": parts_data,
+                "_senders": [
+                    _safe_str(entry.get("address"))
+                    for entry in elem.iterfind(".//addr")
+                    if _safe_int(entry.get("type")) == _SENDER
+                ],
             }
 
 

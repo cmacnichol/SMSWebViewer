@@ -1,7 +1,7 @@
 """keep calls from hidden numbers together
 
 Revision ID: 7d3a0b5e9c12
-Revises: 6c2f9a4d8b01
+Revises: 3f8d6b2e9c15
 Create Date: 2026-12-27
 
 """
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = '7d3a0b5e9c12'
-down_revision: Union[str, Sequence[str], None] = '6c2f9a4d8b01'
+down_revision: Union[str, Sequence[str], None] = '3f8d6b2e9c15'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

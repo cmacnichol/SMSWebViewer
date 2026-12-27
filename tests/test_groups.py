@@ -344,7 +344,7 @@ def test_ai_tools_return_the_members(live_app, admin, regular_user):
 
     first, line = ai.text("get_conversation_text", **this_one, days=365 * 100).split("\n")
     assert first == f"Group conversation with Ben Sample ({BEN}), {ADA}"
-    assert line.endswith("A group member: Who is bringing snacks?")
+    assert line.endswith("Unknown sender: Who is bringing snacks?")
 
     assert ai.records("get_communication_frequency", **this_one) == [
         {"normalized_number": group, "monthly_message_count": {"2024-03": 1}, "members": members}
@@ -408,7 +408,7 @@ def test_a_group_opens_from_global_search(page, admin):
     expect(page.locator("#group-info")).to_be_hidden()
 
     group.click()
-    expect(page.locator(".message-bubble > div:first-child")).to_have_text(["Hello from a group"])
+    expect(page.locator(".message-sender + div")).to_have_text(["Hello from a group"])
     expect(page.locator(".message-bubble")).to_have_class(re.compile("highlight-pulse"))
     expect(page.locator("#contact-list .active .group-mark")).to_have_text("Group of 20")
     expect(page.locator("#group-info li")).to_have_text(TWENTY)
@@ -455,7 +455,7 @@ def test_a_group_can_be_exported_from_the_page(page, admin, members, names, titl
     expect(page.locator(".message-row")).to_have_count(1)
 
     page.locator("#export-pdf").click()
-    assert page.evaluate("pdf") == ["Message Conversation", title, "1. Received (today)", "Hello", f"Messages_{file}.pdf"]
+    assert page.evaluate("pdf") == ["Message Conversation", title, "1. Received from an unknown sender (today)", "Hello", f"Messages_{file}.pdf"]
     for kind in "csv", "json", "media":
         with page.expect_download() as download:
             page.locator(f"#export-{kind}").click()

@@ -102,7 +102,7 @@ Your first password is in the log, which `docker-compose logs smsviewer` shows. 
 - **Dynamic OAuth Integration** - Securely connect your Google account via a standard OAuth2 flow right from the UI.
 - **Fast, Deduplicated Ingestion** - Uses a normalized SQLite database to deduplicate messages and calls based on content hashes. Works seamlessly with multi-GB backups.
 - **Global Full-Text Search** - Instantly search for keywords across all your contacts and conversations simultaneously. Clicking any search result instantly jumps you directly to its original context in the chat thread.
-- **Group Conversations** - Each group is one conversation that lists its members by name or number. Searching the contacts for someone also finds the groups they are in. "Unknown Only" shows the groups in which nobody's name is known, and "Named Only" the others.
+- **Group Conversations** - Each group is one conversation that lists its members by name or number, and shows who sent each message. The search in a conversation also finds the messages of a sender by their name. Searching the contacts for someone also finds the groups they are in. "Unknown Only" shows the groups in which nobody's name is known, and "Named Only" the others.
 - **Call History** - The Calls tab of each contact says what happened with every call, for example whether you missed or rejected it. Numbers that only have calls are in the contact list too.
 - **Manual XML Imports** - Easily upload XML files directly from the web interface if you don't want to use Google Drive sync.
 - **Photos, Videos, and Audio** - Common types show right inside the conversation. Any other attachment, such as a contact card or a calendar item, downloads as a file and never opens as a page in the app, because a backup can contain files that other people sent you.
@@ -408,7 +408,9 @@ Senders that have a name or an email address instead of a number, such as `GOOGL
 
 The contact list starts with the latest message. Next to each contact is the number of messages. Someone with only calls has the number of calls there, and is listed by the date of the last one.
 
-Versions before 2.0 didn't store contact cards, calendar items and other text files that came with a picture message. To add them to messages you already have, import the backup again. The next Google Drive sync does that by itself, even if the backup hasn't changed. If you upload your backups, upload them once more. No message is stored twice, and the page says how many missing attachments were added.
+In a group, messages are marked "Unknown sender" if the backup doesn't tell for certain who sent them.
+
+Versions before 2.0 didn't store who sent a message in a group, nor contact cards, calendar items and other text files that came with a picture message. To add them to messages you already have, import the backup again. The next Google Drive sync does that by itself, even if the backup hasn't changed. If you upload your backups, upload them once more. No message is stored twice, and the page says how many missing senders and attachments were added.
 
 Scheduled syncs are paused while Google Drive isn't connected, because your Google login expired or because you disconnected it. Once you reconnect, they go on with the same schedule and folder.
 
@@ -430,15 +432,15 @@ with open("conversation.csv", encoding="utf-16", newline="") as file:
 ```
 - `Type` is `Received`, `Sent`, `Draft`, `Failed`, `Not sent` (the message was still waiting to be sent) or `Unknown status`.
 - Text that a spreadsheet could run as a formula, including any phone number that starts with `+`, has an apostrophe (`'`) in front.
-- A message with more than 32,757 characters doesn't fit into one cell. The rest of it is in the columns after `Message`.
-- For a group, `Name` has the name or number of every member and `Phone` has their numbers, in the same order and with commas in between.
+- A message with more than 32,757 characters doesn't fit into one cell. The rest of it is in more columns at the end of the row, which have no name.
+- For a group, `Name` has the name or number of every member and `Phone` has their numbers, in the same order and with commas in between. An additional column after `Message`, `Sender`, has the name or number of whoever sent the message. It is `Unknown sender` if the backup doesn't tell, and empty for messages that you didn't receive.
 
 **JSON** is for other programs. Each message has these fields:
 - `timestamp` is the exact time in UTC, in ISO 8601 format with milliseconds, such as `2024-03-15T12:00:00.000Z`. It is `null` if the backup has an impossible date.
 - `date` is the time as your phone wrote it, in its own time zone and language.
 - `type` is Android's number: 1 for received, 2 for sent, 3 for a draft, 4 for waiting to be sent, 5 for failed, and 6 for a text in the queue.
 - `name`, `phone`, `source` (`sms` or `mms`) and `body`, which is the text.
-- For a group, `name` has the names or numbers of all members, and `phone` has their numbers with `~` in between. An additional field, `members`, lists the `address` and `name` of each. The name is `null` if it isn't known.
+- For a group, `name` has the names or numbers of all members, and `phone` has their numbers with `~` in between. Two additional fields are `members`, which lists the `address` and `name` of each, and `sender`, which has those of whoever sent the message. A name is `null` if it isn't known. The whole `sender` is `null` if the backup doesn't tell, and for messages that you didn't receive.
 
 **PDF** is for reading and printing. Its font only has the letters of Western European languages, so emoji and other letters are replaced by `[?]`. The other formats keep them.
 
@@ -601,7 +603,7 @@ Available Tools:
 - `get_database_stats`: Count the stored messages and calls, and show how the last sync went.
 - `trigger_background_sync`: Start a sync with Google Drive.
 
-These tools also work with groups, and list the members of each.
+These tools also work with groups, and list the members of each. Those that return messages say who sent each one, if the backup tells.
 
 ## Running the tests
 

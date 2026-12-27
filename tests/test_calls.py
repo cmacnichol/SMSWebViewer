@@ -7,7 +7,18 @@ from playwright.sync_api import expect
 
 from tests.support import ADA, BEN, CLEO, DANA, ai_client, checked, get_json, import_record
 from tests.test_groups import _import_message
-from tests.test_keeping_your_place import CALL_LOG, CHAT, CONTACTS, DESKTOP, NEXT_FRAME, PHONE, _expect_in_view, _expect_place, _scroll
+from tests.test_keeping_your_place import (
+    ALL_IN_PLACE,
+    CALL_LOG,
+    CHAT,
+    CONTACTS,
+    DESKTOP,
+    NEXT_FRAME,
+    PHONE,
+    _expect_in_view,
+    _expect_place,
+    _scroll,
+)
 from tests.test_reading_conversations import LOWEST_CONTRAST
 from tests.test_switching_conversations import _import, _open, _search_everywhere
 
@@ -155,6 +166,16 @@ def test_ai_tools_know_the_same_contacts(live_app, admin, one_of_each):
         assert {tuple(contact[name] for name in names) for contact in found} <= set(on_the_page)
 
 
+def test_a_call_with_an_impossible_date(live_app, admin):
+    """It counts as the latest one, and doesn't keep the AI tools from listing the others."""
+    _import(admin, "sms", [_text(ADA, name="Ada")])
+    _import(admin, "call", [_call(CLEO, name="Cleo") | {"date": str(10**17)}])
+    recent = ai_client(live_app, admin).records("get_recent_active_contacts")
+    assert [contact["normalized_address"] for contact in recent] == list(_contacts(admin)) == [CLEO, ADA]
+    assert (recent[0]["last_active_ms"], recent[0]["last_active_date"], recent[0]["last_call_date"]) == (10**17, None, None)
+    assert recent[1]["last_active_date"]
+
+
 # ---- Hidden numbers
 
 
@@ -198,6 +219,7 @@ def test_each_type_of_call_looks_different(complete_page, size, dark):
     rows = page.locator(".call-item")
     expect(rows).to_have_count(len(STATUSES))
     page.evaluate("document.fonts.ready.then(() => true)")
+    page.wait_for_function(ALL_IN_PLACE)  # dark mode fades in
 
     symbols = {}
     for (type, status), row in zip(STATUSES.items(), rows.all(), strict=True):

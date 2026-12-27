@@ -96,7 +96,7 @@ def test_the_upgrade_can_be_undone(database):  # noqa: F811
     before = _fill(database, {"calls": calls})
     database.start_app()
     assert set(_stored(database, "calls").values()) == {"", "1", "4", "Private", ADA}
-    result = database.alembic("downgrade", "6c2f9a4d8b01")
+    result = database.alembic("downgrade", "3f8d6b2e9c15")
     assert result.returncode == 0, result.stderr
     private = {number + 1 for number, call in enumerate(calls) if call["number"] == "Private"}
     changed = {old[0] for old, new in zip(before["calls"], database.contents()["calls"], strict=True) if old != new}
