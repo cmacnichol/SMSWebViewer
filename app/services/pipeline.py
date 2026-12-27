@@ -58,7 +58,8 @@ class Progress:
 
     def __init__(self, save: Callable[[dict], Awaitable[None]]):
         self.stats = {}
-        self.added = {"sms": 0, "mms": 0, "calls": 0}  # already saved, even if the import fails later
+        # Already saved, even if the import fails later. The last ones are attachments of messages that were there before
+        self.added = {"sms": 0, "mms": 0, "calls": 0, "missing_attachments": 0}
         self._save = save
         self._saving = asyncio.Lock()
         self._next_save = 0
@@ -220,6 +221,8 @@ def describe_failed_upload(error: Exception, added: dict) -> str:
     if not any(added.values()):
         return f"{reason} Nothing new was added this time."
     counts = f"{added['calls']} calls" if added["calls"] else f"{added['sms']} SMS and {added['mms']} MMS"
+    if added["missing_attachments"]:
+        counts += f", {added['missing_attachments']} missing attachment(s)"
     return f"{reason} The first part of this file was added ({counts}), and won't be stored twice."
 
 
@@ -335,6 +338,20 @@ def _read_messages(xml_file: BinaryIO, user_id: str) -> Iterator[dict]:
         yield {**r, "normalized_address": norm, "hash": h, "user_id": user_id}
 
 
+def _left_out_before(parts: list[dict]) -> list[dict]:
+    """The contact cards, calendar items and other files that versions before 2.0 stored without their data."""
+    return [part for part in parts if part["data"] and part["content_type"].startswith("text/")]
+
+
+def _possible_hashes(message: dict, parts: list[dict]) -> list[str]:
+    """The hashes that a stored message can have. The upgrade keeps an old one if another message has the new one."""
+    if not _left_out_before(parts):
+        return [message["hash"]]
+    old_body = "\n".join(part["text"] or "" for part in parts if part["content_type"].startswith("text/"))
+    old_hash = compute_hash(message["date_ms"], message["normalized_address"], message["msg_box"], old_body)
+    return [old_hash, message["hash"]]
+
+
 def _read_calls(xml_file: BinaryIO, user_id: str) -> Iterator[dict]:
     country = get_settings().DEFAULT_COUNTRY_CODE
     for r in parse_calls_xml(xml_file):
@@ -368,9 +385,13 @@ async def ingest_sms_mms_file(xml_file: BinaryIO, user_id: str, progress: Progre
         mms = [r for r in batch if "_parts" in r]
         parts = [(r["hash"], r.pop("_parts")) for r in mms]
         added = {"sms": await bulk_insert_sms(session, sms), "mms": await bulk_insert_mms(session, mms, user_id, parts)}
+        messages = [(_possible_hashes(message, of_message), of_message) for message, (_, of_message) in zip(mms, parts)]
+        # Importing a backup again completes messages that were stored by an earlier version
+        if left_out := [(hashes, some) for hashes, of_message in messages if (some := _left_out_before(of_message))]:
+            added["missing_attachments"] = await add_missing_parts(session, user_id, left_out)
         # A backup that isn't sorted by date can have more pictures of the same message much later. Comparing them
         # with what is stored also adds those that are missing because an earlier import was cut short.
-        if again := [(mms_hash, of_message) for mms_hash, of_message in parts if mms_hash in earlier]:
+        if again := [(hashes, of_message) for hashes, of_message in messages if hashes[-1] in earlier]:
             await add_missing_parts(session, user_id, again)
         earlier.update(mms_hash for mms_hash, _ in parts)
         return added
@@ -457,7 +478,7 @@ async def _run_pipeline(user_id: str, scheduled: bool) -> None:
             logger.warning(f"Skipping Calls ingestion: {e}")
 
         stats = progress.added
-        sms_count, mms_count, call_count = stats.values()
+        sms_count, mms_count, call_count, attachment_count = stats.values()
         sync.update({
             "status": "success",
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -467,12 +488,16 @@ async def _run_pipeline(user_id: str, scheduled: bool) -> None:
         
         await _save_end(user_id, started, "success", error="", stats=stats, sms_mod=last_sms_modified, calls_mod=last_calls_modified)
 
-        logger.info(f"Pipeline complete for {user_id}: {sms_count} SMS, {mms_count} MMS, {call_count} calls")
+        logger.info(
+            f"Pipeline complete for {user_id}: {sms_count} SMS, {mms_count} MMS, {call_count} calls, "
+            f"{attachment_count} missing attachment(s)"
+        )
 
-        if config.notify_on_success and (sms_count > 0 or mms_count > 0 or call_count > 0):
+        if config.notify_on_success and any(stats.values()):
+            completed = f" Added {attachment_count} missing attachment(s) to earlier messages." if attachment_count else ""
             notify_in_background(
                 title="SMS Web Viewer Sync",
-                body=f"Successfully synced {sms_count} SMS, {mms_count} MMS, and {call_count} calls.",
+                body=f"Successfully synced {sms_count} SMS, {mms_count} MMS, and {call_count} calls.{completed}",
                 notification_urls=config.notification_urls
             )
 

@@ -1,8 +1,9 @@
 """Bulk upsert logic with ON CONFLICT DO NOTHING for deduplication."""
 
+from collections import defaultdict
 from typing import Any
 
-from sqlalchemy import insert, select
+from sqlalchemy import bindparam, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.sms import SMS
 from app.models.mms import MMS, MMSPart
 from app.models.call import Call
+from app.services.xml_parser import NO_VALUE
 
 
 async def bulk_upsert(session: AsyncSession, model: Any, records: list[dict]) -> dict[str, int]:
@@ -86,24 +88,48 @@ async def bulk_insert_mms(
     return count
 
 
-async def add_missing_parts(session: AsyncSession, user_id: str, parts_map: list[tuple[str, list[dict]]]) -> None:
-    """Add the parts that messages which are already there don't have yet."""
-    hashes = list({mms_hash for mms_hash, _ in parts_map})
-    ids, stored = {}, set()
+async def add_missing_parts(session: AsyncSession, user_id: str, messages: list[tuple[list[str], list[dict]]]) -> int:
+    """Add the parts that messages which are already there don't have yet. Returns how many that were.
+
+    Each message comes with the hashes it can have, of which the first one that is in use counts. A part that is there
+    without its data is completed, so that the message doesn't get a second one.
+    """
+    hashes = list({mms_hash for of_message, _ in messages for mms_hash in of_message})
+    kinds = {part["content_type"] for _, parts in messages for part in parts}  # the others can be large, such as videos
+    ids, stored = {}, defaultdict(list)
+    columns = MMSPart.id, MMSPart.mms_id, MMSPart.seq, MMSPart.content_type, MMSPart.text, MMSPart.data
     for i in range(0, len(hashes), 500):
         of_these = (MMS.user_id == user_id, MMS.hash.in_(hashes[i : i + 500]))
         ids.update((await session.execute(select(MMS.hash, MMS.id).where(*of_these))).tuples().all())
-        parts = select(MMSPart.mms_id, MMSPart.content_type, MMSPart.text, MMSPart.data).join(MMSPart.mms)
-        stored.update((await session.execute(parts.where(*of_these))).tuples().all())
+        parts = select(*columns).join(MMSPart.mms).where(*of_these, MMSPart.content_type.in_(kinds))
+        for part in await session.execute(parts.order_by(MMSPart.id)):
+            stored[part.mms_id, part.content_type, _content(part.text, part.data)].append(part)
 
-    missing = [
-        {"mms_id": ids[mms_hash], **part}
-        for mms_hash, parts in parts_map
-        for part in parts
-        if (ids[mms_hash], part["content_type"], part["text"], part["data"]) not in stored
-    ]
+    missing, completed = [], []
+    for of_message, parts in messages:
+        mms_id = next(ids[mms_hash] for mms_hash in of_message if mms_hash in ids)
+        for part in parts:
+            kind, content = part["content_type"], _content(part["text"], part["data"])
+            if content is None or stored[mms_id, kind, content]:
+                continue
+            empty = stored[mms_id, kind, None]
+            if part["data"] and empty:
+                place = min(empty, key=lambda stored_part: stored_part.seq != part["seq"])  # its own, if that is there
+                empty.remove(place)
+                stored[mms_id, kind, content].append(place)
+                completed.append({"part_id": place.id, **part})
+            else:
+                missing.append({"mms_id": mms_id, **part})
+    if completed:
+        table = MMSPart.__table__
+        await session.execute(update(table).where(table.c.id == bindparam("part_id")), completed)
     if missing:
         await session.execute(insert(MMSPart.__table__), missing)
+    return len(completed) + len(missing)
+
+
+def _content(text: str | None, data: bytes | None) -> str | bytes | None:
+    return data or (None if text in NO_VALUE else text)
 
 
 async def bulk_insert_calls(session: AsyncSession, records: list[dict]) -> int:

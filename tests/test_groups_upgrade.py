@@ -74,7 +74,7 @@ def _fill(database, rows, version=VERSION_1_3_4):  # noqa: F811
 
 def _whole_backup():
     """Each group and each other sender with each kind of text, as stored rows and as the file they come from."""
-    rows, backup = {"sms": [], "mms": []}, ET.Element("smses")
+    rows, backup = {"sms": [], "mms": [], "mms_parts": []}, ET.Element("smses")
     for number, address in enumerate([*GROUPS, *OTHERS]):
         for step, body in enumerate(BODIES):
             date = NOON + number * 1000 + step
@@ -85,6 +85,9 @@ def _whole_backup():
             if body is not None:
                 ET.SubElement(parts, "part", ct="text/plain", text=body)
             rows["mms"].append(_old("mms", address, date, body=body, contact_name="Somebody"))
+            if body is not None:
+                part = {"mms_id": len(rows["mms"]), "seq": 0, "content_type": "text/plain", "text": body}
+                rows["mms_parts"].append(part)
     return rows, ET.tostring(backup)
 
 
@@ -111,10 +114,12 @@ def test_existing_groups_are_rebuilt_and_importing_again_adds_nothing(start):  #
         assert (added["sms"], added["mms"]) == (0, 0)
 
     assert [database.contents()[table] for table in rows] == [after[table] for table in rows]
-    # Only the messages of groups changed
-    for table in rows:
-        changed = [old[0] for old, new in zip(before[table], after[table], strict=True) if old != new]
-        assert changed and max(changed) <= len(GROUPS) * len(BODIES)
+    # Only the messages of groups changed, and those with an empty text, see test_contact_cards_upgrade.py
+    of_groups = set(range(1, len(GROUPS) * len(BODIES) + 1))
+    empty = {number for number, row in enumerate(rows["mms"], start=1) if row["body"] == ""}
+    for table, expected in {"sms": of_groups, "mms": of_groups | empty, "mms_parts": set()}.items():
+        changed = {old[0] for old, new in zip(before[table], after[table], strict=True) if old != new}
+        assert changed <= expected and bool(changed) == bool(expected)
 
 
 def test_calls_follow_the_same_rule(database):  # noqa: F811

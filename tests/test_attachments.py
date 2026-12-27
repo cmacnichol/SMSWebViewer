@@ -98,10 +98,7 @@ def _attachments(client):
 
 @pytest.fixture
 def stored(live_app, admin):
-    """Call it to store an attachment with exactly this type, as an earlier version may have, and get it back.
-
-    Importing leaves out some of them today, such as contact cards (#61).
-    """
+    """Call it to store an attachment with exactly this type, as an earlier version may have, and get it back."""
 
     async def change_type(content_type):
         async with engine.begin() as connection:
@@ -150,12 +147,11 @@ def test_other_types_are_downloaded(admin, stored, content_type):
 
 
 def test_odd_types_can_be_imported(admin):
-    """Except for text, which is not kept as an attachment."""
-    kept = [*SHOWN, *(kind for kind in DOWNLOADED if not (kind or "").startswith("text/"))]
-    _import(admin, *({"type": content_type} for content_type in kept))
+    kinds = [*SHOWN, *DOWNLOADED]
+    _import(admin, *({"type": content_type} for content_type in kinds))
 
     attachments = _attachments(admin)
-    assert [part["display_type"] for part in attachments] == [SHOWN.get(content_type) for content_type in kept]
+    assert [part["display_type"] for part in attachments] == [SHOWN.get(content_type) for content_type in kinds]
     for part in attachments:
         response = checked(admin.get(part["url"]))
         assert response.headers["content-type"] == (part["display_type"] or "application/octet-stream")
@@ -261,7 +257,7 @@ def test_photos_videos_and_audio_in_a_conversation(page, admin):
 def test_other_attachments_never_open_as_a_page(page, stored, content_type, data):
     attachment = stored(content_type, data=data, name="made-up.html")
     link = _open_attachments(page, 1).locator("a")
-    expect(link).to_have_text(f"Download attachment ({content_type})" if content_type else "Download attachment")
+    expect(link).to_have_text(f"Download made-up.html ({content_type})" if content_type else "Download made-up.html")
 
     address = page.url
     with page.expect_download() as download:

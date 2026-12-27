@@ -58,7 +58,7 @@ class MMSPart(Base):
     seq: Mapped[int] = mapped_column(SmallInteger, default=0)
     content_type: Mapped[str] = mapped_column(Text)
     name: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # as in the backup, "null" if there is none
     data: Mapped[Optional[bytes]] = mapped_column(
         LargeBinary, nullable=True
     )  # base64-decoded media stored in DB

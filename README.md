@@ -104,7 +104,7 @@ Your first password is in the log, which `docker-compose logs smsviewer` shows. 
 - **Global Full-Text Search** - Instantly search for keywords across all your contacts and conversations simultaneously. Clicking any search result instantly jumps you directly to its original context in the chat thread.
 - **Group Conversations** - Each group is one conversation that lists its members by name or number. Searching the contacts for someone also finds the groups they are in. "Unknown Only" shows the groups in which nobody's name is known, and "Named Only" the others.
 - **Manual XML Imports** - Easily upload XML files directly from the web interface if you don't want to use Google Drive sync.
-- **Photos, Videos, and Audio** - Common types show right inside the conversation. Any other attachment downloads as a file and never opens as a page in the app, because a backup can contain files that other people sent you.
+- **Photos, Videos, and Audio** - Common types show right inside the conversation. Any other attachment, such as a contact card or a calendar item, downloads as a file and never opens as a page in the app, because a backup can contain files that other people sent you.
 - **Export Capabilities** - [Export conversations](#exports) to CSV, JSON, or beautifully formatted PDFs.
 - **Multi-User Management** - Support for multiple users with configurable permission levels, role-based access control, and password authentication (can be disabled via `AUTH_MODE=NONE`).
 - **AI-Ready (MCP Enabled)** - Built with an integrated Model Context Protocol (FastMCP) server to expose your database to external AI agents securely. Generate personal [API tokens](#api-tokens) directly from the UI, which can only read messages and start a sync.
@@ -405,6 +405,8 @@ When running SMS Web Viewer in a production environment (like Docker Swarm), the
 
 Senders that have a name or an email address instead of a number, such as `GOOGLE`, each have their own conversation under exactly that name, so `GOOGLE` and `Google` are two. Messages without a number or a name are together in one conversation called "No number".
 
+Versions before 2.0 didn't store contact cards, calendar items and other text files that came with a picture message. To add them to messages you already have, import the backup again. The next Google Drive sync does that by itself, even if the backup hasn't changed. If you upload your backups, upload them once more. No message is stored twice, and the page says how many missing attachments were added.
+
 Scheduled syncs are paused while Google Drive isn't connected, because your Google login expired or because you disconnected it. Once you reconnect, they go on with the same schedule and folder.
 
 Each user has one import at a time, which is either a sync or an upload. While it runs, the page shows how far it is, **Sync Now** and **Upload XML** tell you to wait, and a scheduled sync skips its turn. Others can go on using the app, and import their own backups.
@@ -437,7 +439,7 @@ with open("conversation.csv", encoding="utf-16", newline="") as file:
 
 **PDF** is for reading and printing. Its font only has the letters of Western European languages, so emoji and other letters are replaced by `[?]`. The other formats keep them.
 
-**Media (ZIP)** has the photos, videos and other attachments.
+**Media (ZIP)** has the photos, videos and other attachments, including contact cards and calendar items.
 
 ## Notifications
 

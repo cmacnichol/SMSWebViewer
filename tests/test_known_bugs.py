@@ -6,7 +6,7 @@ marker is removed, so a fix can't be forgotten here.
 
 import pytest
 
-from tests.support import BEN, CLEO, get_json
+from tests.support import CLEO, get_json
 
 pytestmark = pytest.mark.usefixtures("admin_backup")
 
@@ -18,10 +18,3 @@ def known_bug(ticket: str):
 @known_bug("#48: numbers that only have calls are missing from the contact list")
 def test_a_number_with_only_calls_is_a_contact(admin):
     assert CLEO in {contact["normalized_address"] for contact in get_json(admin, "/api/contacts")}
-
-
-@known_bug("#61: contact cards and calendar items are thrown away on import")
-def test_a_contact_card_can_be_downloaded(admin):
-    conversation = get_json(admin, f"/api/conversations/{BEN}")
-    kinds = {part["content_type"].lower() for message in conversation for part in message["media_parts"]}
-    assert {"text/x-vcard", "text/x-vcalendar"} <= kinds
