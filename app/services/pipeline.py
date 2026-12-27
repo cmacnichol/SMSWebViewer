@@ -59,6 +59,7 @@ class Progress:
         self.stats = {}
         self.added = {"sms": 0, "mms": 0, "calls": 0}  # already saved, even if the import fails later
         self._save = save
+        self._saving = asyncio.Lock()
         self._next_save = 0
 
     async def show(self, **stats) -> None:
@@ -69,7 +70,8 @@ class Progress:
         if new_step or time.monotonic() >= self._next_save:
             self._next_save = time.monotonic() + SAVE_PROGRESS_SECONDS
             try:
-                await self._save(self.stats)
+                async with self._saving:  # one at a time, or an older step could be saved last
+                    await self._save(self.stats)
             except Exception as error:  # the import itself may still work
                 logger.warning(f"The progress of an import couldn't be saved ({type(error).__name__}).")
 
