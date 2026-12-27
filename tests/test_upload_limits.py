@@ -133,10 +133,10 @@ def test_nothing_is_stored_without_login(anonymous, temporary_files, headers):
     assert temporary_files.ever_opened == []
 
 
-def test_an_api_token_can_upload(live_app, admin, anonymous):
+def test_an_upload_with_an_api_token_is_refused_before_any_data_is_sent(admin, anonymous, connect, temporary_files):
     token = checked(admin.post("/api/user/tokens", json={"description": "test"})).json()["token"]
-    anonymous.headers["Authorization"] = f"Bearer {token}"
-    assert import_backup(anonymous, "calls.xml")["calls"] > 0
+    connection = connect(anonymous, Content_Length=100 * MB, Authorization=f"Bearer {token}")
+    assert _status(connection) == 403
 
 
 # --- Backups ---
