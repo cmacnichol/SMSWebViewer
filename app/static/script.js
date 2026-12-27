@@ -102,6 +102,14 @@ function startView(contact) {
     return latestView;
 }
 
+// What to call a thread, if anything is known. The backup says "(Unknown)" for everyone who isn't in the phone's
+// contacts, but some have a name or an email address instead of a number. Messages without an address share a thread.
+function threadName(contactName, address) {
+    if (contactName && contactName !== '(Unknown)') return contactName;
+    if (!address.trim()) return 'No number';
+    return /[\p{L}@]/u.test(address) ? address : contactName;
+}
+
 // ---- Global Search ----
 const globalSearchEl = document.getElementById('global-search');
 globalSearchEl.addEventListener('keypress', async (e) => {
@@ -145,9 +153,11 @@ function renderGlobalSearchResults(messages, query) {
         const d = new Date(msg.date_ms);
         const dateStr = msg.readable_date || d.toLocaleString();
         
-        const displayContact = msg.contact_name
-            ? [` ${msg.contact_name} `, make('small', { className: 'text-muted fw-normal ms-1' }, `(${msg.normalized_address})`)]
-            : [` ${msg.normalized_address}`];
+        const address = msg.normalized_address;
+        const name = threadName(msg.contact_name, address);
+        const displayContact = name && address && name !== address
+            ? [` ${name} `, make('small', { className: 'text-muted fw-normal ms-1' }, `(${address})`)]
+            : [` ${name || address}`];
         
         const isIncoming = msg.source === 'sms' ? msg.type === 1 : msg.type === 1;
         const icon = isIncoming ? 'fas fa-arrow-down text-success' : 'fas fa-arrow-up text-primary';
@@ -284,10 +294,11 @@ async function renderContacts(contacts) {
         li.setAttribute('role', 'button');
         li.setAttribute('tabindex', '0');
         li.dataset.address = c.normalized_address;
+        const name = threadName(c.display_name, c.normalized_address) || 'Unknown';
         li.append(
             make('div', {},
-                make('div', { className: 'contact-name' }, c.display_name || 'Unknown'),
-                make('div', { className: 'contact-number' }, c.normalized_address)),
+                make('div', { className: 'contact-name' }, name),
+                make('div', { className: 'contact-number' }, name === c.normalized_address ? '' : c.normalized_address)),
             make('span', { className: 'contact-count' }, c.message_count));
         li.addEventListener('click', () => selectContact(c.normalized_address));
         li.addEventListener('keydown', (e) => {
@@ -643,7 +654,7 @@ async function selectContact(normalizedAddress, targetMsgId = null) {
 // Shows what an import has added. Until that arrives, or if it doesn't, everything on the page stays as it is.
 function refreshPage() {
     loadContacts();
-    if (currentContact) loadConversation(currentContact, ++lastRequest);
+    if (currentContact !== null) loadConversation(currentContact, ++lastRequest);
 }
 
 function isUnchanged(before, now) {
@@ -927,25 +938,25 @@ searchEndDate.addEventListener('change', applyFilters);
 // Export Functions
 exportBtnCSV.addEventListener('click', (e) => {
     e.preventDefault();
-    if (!currentContact) { alert('Select a contact first.'); return; }
+    if (currentContact === null) { alert('Select a contact first.'); return; }
     window.location.href = `${API_BASE}/export/csv/${encodeURIComponent(currentContact)}`;
 });
 
 exportBtnJSON.addEventListener('click', (e) => {
     e.preventDefault();
-    if (!currentContact) { alert('Select a contact first.'); return; }
+    if (currentContact === null) { alert('Select a contact first.'); return; }
     window.location.href = `${API_BASE}/export/json/${encodeURIComponent(currentContact)}`;
 });
 
 exportBtnMedia.addEventListener('click', (e) => {
     e.preventDefault();
-    if (!currentContact) { alert('Select a contact first.'); return; }
+    if (currentContact === null) { alert('Select a contact first.'); return; }
     window.location.href = `${API_BASE}/export/media/${encodeURIComponent(currentContact)}`;
 });
 
 document.getElementById('export-pdf').addEventListener('click', async (e) => {
     e.preventDefault();
-    if (!currentContact || !conversationData?.length) {
+    if (currentContact === null || !conversationData?.length) {
         alert('Select a contact with messages first.');
         return;
     }
@@ -956,13 +967,13 @@ document.getElementById('export-pdf').addEventListener('click', async (e) => {
     const drawable = (text) => text.replaceAll('\t', ' '.repeat(8))
         .replace(/[^\S\r\n]/g, ' ')
         .replace(/[^\0-\xFFŒœŠšŸŽžƒˆ˜–—‘’‚“”„†‡•…‰‹›€™]+/g, '[?]');
-    const name = conversationData[0]?.contact_name || 'Unknown';
+    const name = threadName(conversationData[0].contact_name, currentContact) || 'Unknown';
 
     doc.setFontSize(18);
     doc.text('Message Conversation', 10, 10);
     doc.setFontSize(12);
     doc.text(`Contact: ${drawable(name)}`, 10, 20);
-    doc.text(`Number: ${currentContact}`, 10, 30);
+    doc.text(`Number: ${drawable(currentContact)}`, 10, 30);
 
     let y = 40;
     doc.setFontSize(10);

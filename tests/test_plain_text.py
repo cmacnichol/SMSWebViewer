@@ -75,11 +75,9 @@ def test_a_search_result_opens_its_conversation(page, action):
     expect(page.locator("#chat-window .message-row .message-bubble")).to_have_class(re.compile("highlight-pulse"))
 
 
-def test_a_search_result_can_have_any_address(page):
-    """Backups can have names for addresses, although importing turns them into numbers today (#59)."""
+def test_a_search_result_can_have_any_address(page, admin):
     address = "Bob's \"Pizza\" <b>&"
-    message = {"id": 1, "source": "sms", "type": 1, "status": "Received", "body": "Hello", "date_ms": 1}
-    _answer(page, "/api/search/global?*", [message | {"normalized_address": address}])
+    import_record(admin, "sms", address=address, date="1710504000000", type="1", body="Hello")
     _open(page)
     _search_everywhere(page, "Hello")
 
@@ -88,6 +86,7 @@ def test_a_search_result_can_have_any_address(page):
     with page.expect_response("**/api/conversations/*") as conversation:
         result.click()
     assert conversation.value.url.endswith("/Bob's%20%22Pizza%22%20%3Cb%3E%26?")
+    expect(page.locator("#chat-window .message-row .message-bubble")).to_have_class(re.compile("highlight-pulse"))
 
 
 @pytest.mark.usefixtures("markup_backup")

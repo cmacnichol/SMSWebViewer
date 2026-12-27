@@ -111,6 +111,8 @@ class SyncStatusResponse(BaseModel):
 # Endpoints
 # ---------------------------------------------------------------------------
 
+# An address is a `:path`, because the name of a sender can have a slash in it. It can also be empty.
+
 
 @router.get("/contacts", response_model=list[ContactResponse])
 async def list_contacts(
@@ -177,7 +179,7 @@ def _media_parts(message: MMS) -> list[MediaPart]:
 
 
 @router.get(
-    "/conversations/{normalized_address}", response_model=list[MessageResponse]
+    "/conversations/{normalized_address:path}", response_model=list[MessageResponse]
 )
 async def get_conversation(
     normalized_address: str,
@@ -282,7 +284,7 @@ async def global_search(
     return messages[:limit]
 
 
-@router.get("/calls/{normalized_address}", response_model=list[CallResponse])
+@router.get("/calls/{normalized_address:path}", response_model=list[CallResponse])
 async def get_calls(
     normalized_address: str,
     session: AsyncSession = Depends(get_session),
@@ -370,7 +372,17 @@ def _csv_cells(text: Optional[str]) -> list[str]:
     return cells
 
 
-@router.get("/export/csv/{normalized_address}")
+def _export_name(kind: str, address: str, extension: str) -> str:
+    return f"{kind}_{attachments.clean_name(address)[:100] or 'no_number'}{extension}"
+
+
+def _save_as(name: str) -> dict[str, str]:
+    """Headers that name a download. Only `filename*` can hold any character, but curl, for example, ignores it."""
+    plain = name.encode("ascii", "replace").decode().replace("?", "_")
+    return {"Content-Disposition": f"attachment; filename=\"{plain}\"; filename*=utf-8''{quote(name, safe='')}"}
+
+
+@router.get("/export/csv/{normalized_address:path}")
 async def export_csv(
     normalized_address: str,
     session: AsyncSession = Depends(get_session),
@@ -430,7 +442,7 @@ async def export_csv(
         # Excel splits UTF-8 at commas in some regions and at semicolons in others. This it splits at tabs in all of
         # them, but only in this byte order and with the byte order mark (U+FEFF)
         content=f"\ufeff{output.getvalue()}".encode("utf-16-le"), media_type="text/csv; charset=utf-16",
-        headers={"Content-Disposition": f'attachment; filename="conversation_{normalized_address}.csv"'},
+        headers=_save_as(_export_name("conversation", normalized_address, ".csv")),
     )
 
 
@@ -443,7 +455,7 @@ def _iso_time(date_ms: int) -> Optional[str]:
     return time.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-@router.get("/export/json/{normalized_address}")
+@router.get("/export/json/{normalized_address:path}")
 async def export_json(
     normalized_address: str,
     session: AsyncSession = Depends(get_session),
@@ -496,11 +508,11 @@ async def export_json(
 
     return Response(
         content=json.dumps(data, indent=2), media_type="application/json",
-        headers={"Content-Disposition": f'attachment; filename="conversation_{normalized_address}.json"'},
+        headers=_save_as(_export_name("conversation", normalized_address, ".json")),
     )
 
 
-@router.get("/export/media/{normalized_address}")
+@router.get("/export/media/{normalized_address:path}")
 async def export_media(
     normalized_address: str,
     background_tasks: BackgroundTasks,
@@ -551,7 +563,7 @@ async def export_media(
     return FileResponse(
         path=tmp_name,
         media_type="application/zip",
-        filename=f'media_{normalized_address}.zip'
+        filename=_export_name("media", normalized_address, ".zip")
     )
 
 

@@ -15,18 +15,9 @@ def known_bug(ticket: str):
     return pytest.mark.xfail(raises=AssertionError, strict=True, reason=ticket)
 
 
-def _addresses(client):
-    return {contact["normalized_address"] for contact in get_json(client, "/api/contacts")}
-
-
 @known_bug("#48: numbers that only have calls are missing from the contact list")
 def test_a_number_with_only_calls_is_a_contact(admin):
-    assert CLEO in _addresses(admin)
-
-
-@known_bug("#59: named senders lose their name and share one blank address")
-def test_named_senders_have_their_own_threads(admin):
-    assert {"GOOGLE", "Verizon", "BANK24", "alerts@example.com"} <= _addresses(admin)
+    assert CLEO in {contact["normalized_address"] for contact in get_json(admin, "/api/contacts")}
 
 
 @known_bug("#60: the members' numbers of a group are run together into one")

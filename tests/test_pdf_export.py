@@ -84,6 +84,12 @@ def test_characters_that_the_font_does_not_have(page, admin):
     ]
 
 
+def test_a_sender_with_a_name_in_another_alphabet(page, admin):
+    _import(admin, "sms", [_text("Bank Жук", "Hello", 200) | {"contact_name": "(Unknown)"}])
+    text = [line for page in _export(page, "Bank Жук") for line, _ in page]
+    assert text[1:3] == ["Contact: Bank [?]", "Number: Bank [?]"]
+
+
 def test_drafts_are_not_called_sent(page, admin):
     more = {"contact_name": "Ada", "readable_date": "today"}
     _import(admin, "sms", [_text(ADA, "Hello", 200 + n) | more | {"type": kind} for n, kind in enumerate("23569")])

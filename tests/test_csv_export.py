@@ -76,7 +76,7 @@ def test_the_format_is_marked(admin):
     response = admin.get(f"/api/export/csv/{ADA}")
     assert response.content.startswith("\ufeff".encode("utf-16-le"))
     assert response.headers["Content-Type"] == "text/csv; charset=utf-16"
-    assert response.headers["Content-Disposition"].endswith('.csv"')
+    assert f'filename="conversation_{ADA}.csv"' in response.headers["Content-Disposition"]
     assert response.text.endswith('"🌮"\r\n')
 
 
