@@ -45,7 +45,7 @@ def test_all_tools_are_offered(ai):
 
 
 def test_finding_contacts(ai):
-    (ada,) = ai.records("query_contacts", search="Ada")
+    ada, _group = ai.records("query_contacts", search="Ada")
     assert (ada["normalized_address"], ada["contact_name"]) == (ADA, "Ada Example")
     assert ADA in {contact["normalized_address"] for contact in ai.records("get_recent_active_contacts", limit=50)}
 
@@ -58,7 +58,7 @@ def test_searching_messages(ai):
 
 
 def test_searching_for_digits(ai):
-    (ada,) = ai.records("query_contacts", search=ADA.removeprefix("+"))
+    ada, _group = ai.records("query_contacts", search=ADA.removeprefix("+"))
     assert ada["contact_name"] == "Ada Example"
     (code,) = ai.records("search_messages", query="000000")
     assert code["body"] == "G-000000 is your made-up code."

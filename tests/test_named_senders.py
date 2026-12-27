@@ -49,9 +49,6 @@ def _contacts(client):
         ("  ", "  "),
         ("---", ""),
         ("null", ""),
-        # Groups (#60)
-        (f"{ADA}~GOOGLE~a@example.com", ADA),
-        ("GOOGLE~Verizon", ""),
         # Names and email addresses
         ("BANK24", "BANK24"),
         ("  GOOGLE \n", "GOOGLE"),
@@ -73,8 +70,8 @@ def test_each_named_sender_has_a_thread(admin):
         assert contacts[name]["message_count"] == 1
         (message,) = get_json(admin, _path("conversations", name))
         assert message["normalized_address"] == name
-    # Everything else is as it always was
-    group = "+141555501011415555010214155550103"
+    # Everything else has a number
+    group = "+14155550101~+14155550102~+14155550103"
     assert set(contacts) - set(IN_THE_BACKUP) == {ADA, "+14155550102", "+14155550103", "262966", group}
 
 
@@ -93,7 +90,7 @@ def test_a_thread_opens_and_exports_whatever_its_name_is(admin, name):
     assert name in _contacts(admin)
     (message,) = get_json(admin, _path("conversations", name))
     (found,) = get_json(admin, "/api/search/global", q="Hello")
-    assert message == found
+    assert message | {"is_group": False, "members": []} == found
     assert (message["body"], message["normalized_address"]) == ("Hello", name)
     assert [call["duration"] for call in get_json(admin, _path("calls", name))] == [5]
 

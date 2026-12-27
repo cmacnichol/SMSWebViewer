@@ -36,7 +36,7 @@ from tests.test_logging import google, start  # noqa: F401, fixtures
 from tests.test_named_senders_upgrade import _old_address, _run
 from tests.test_upgrade import ONE_COPY_PER_MESSAGE, UPGRADE_AND_DIE, Database, _hash, database  # noqa: F401, a fixture
 
-BEFORE = "08d96fab4e7c"  # the last version that stored placeholders
+BEFORE = "08d96fab4e7c"  # a version that stored placeholders, and made one number out of the members of a group
 MARK = "2024-03-21T00:00:00.000Z"  # when the newest backup on Google Drive was made, if it has been imported
 BENS_PASSWORD = "made-up-bens-password"
 
@@ -167,9 +167,8 @@ def test_importing_again_after_the_upgrade(web_app, version):
     database, ada, ben = web_app(("ada", whole), ("ben", bens), version=version)  # noqa: F811
     assert [(body, len(attachments)) for body, attachments in read(ada)] == [(body, old) for _, body, old, _ in MESSAGES]
     assert [body for body, _ in read(ben)] == [None, "Two"]
-    assert get_json(ada, "/api/search/global", q="null") == [
-        message for message in get_json(ada, f"/api/conversations/{ADA}")[::-1] if "null" in (message["body"] or "")
-    ]
+    with_null = [m for m in get_json(ada, f"/api/conversations/{ADA}")[::-1] if "null" in (m["body"] or "")]
+    assert [found["id"] for found in get_json(ada, "/api/search/global", q="null")] == [m["id"] for m in with_null]
     parts = database.execute("SELECT id, mms_id, seq, content_type, text FROM mms_parts ORDER BY id")
 
     missing = sum(new - old for _, _, old, new in MESSAGES)
@@ -210,6 +209,17 @@ def test_messages_of_the_same_second(web_app, apart):
         assert upload(ada, backup) == (0, added)
         assert read(ada)[:6] == after
         assert database.execute("SELECT count(*) FROM mms_parts") == [(len(parts),)]
+
+
+def test_cards_that_were_sent_to_a_group(web_app):
+    """The upgrade changes the address and the text of these messages, and the key contains both."""
+    backup = make_backup((0, [card()]), (1, [text("Her number"), card()]), address=f"{BEN}~{ADA}")
+    _, ada, _ = web_app(("ada", backup))
+    group = f"{ADA}~{BEN}"
+    assert read(ada, group) == [(None, []), ("Her number", [])]
+    for added in (2, 0):
+        assert upload(ada, backup) == (0, added)
+        assert read(ada, group) == [(None, [("Cleo.vcf", CARD)]), ("Her number", [("Cleo.vcf", CARD)])]
 
 
 def _sync(client):

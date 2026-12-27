@@ -67,7 +67,7 @@ class Settings(BaseSettings):
 
     # Authentication
     AUTH_MODE: str = "BASIC"  # one of AUTH_MODES
-    SECRET_KEY: str = ""  # signs logins, see require_private_signing_key()
+    SECRET_KEY: str = ""  # signs logins and encrypts Google logins, see secret_key_problem()
     ADMIN_PASSWORD: str = ""  # the first admin's first password, see give_admin_a_password()
     TRUSTED_HOSTS: str = DEFAULT_TRUSTED_HOSTS  # only used without login, see no_login.py
     TRUSTED_PROXIES: str = ""  # see proxies.py
@@ -132,19 +132,22 @@ def check_login_settings(settings: Settings) -> None:
         )
 
 
-def require_private_signing_key(settings: Settings) -> None:
-    """Stop the app if login is on and SECRET_KEY could be known to, or guessed by, someone else."""
-    if settings.AUTH_MODE == "NONE":
-        return
-
+def secret_key_problem(settings: Settings) -> str | None:
+    """Say why SECRET_KEY could be known to, or guessed by, someone else. The text continues "SECRET_KEY ..."."""
     key = settings.SECRET_KEY.strip(QUOTES_AND_SPACES)
     if not key:
-        problem = "is not set"
-    elif key in PUBLISHED_SECRET_KEYS:
-        problem = "is an example that was published with this project"
-    elif len(key) < MIN_SECRET_KEY_LENGTH:
-        problem = f"is shorter than {MIN_SECRET_KEY_LENGTH} characters"
-    else:
+        return "is not set"
+    if key in PUBLISHED_SECRET_KEYS:
+        return "is an example that was published with this project"
+    if len(key) < MIN_SECRET_KEY_LENGTH:
+        return f"is shorter than {MIN_SECRET_KEY_LENGTH} characters"
+    return None
+
+
+def require_private_signing_key(settings: Settings) -> None:
+    """Stop the app if login is on and SECRET_KEY can't be used."""
+    problem = secret_key_problem(settings)
+    if settings.AUTH_MODE == "NONE" or not problem:
         return
 
     raise SystemExit(f"""
@@ -154,9 +157,11 @@ Anyone who knows or guesses this key can log in as any user, so it must be priva
 1. Create a key with one of these commands:
      openssl rand -hex 32
      docker run --rm python:3.11-slim python -c "import secrets; print(secrets.token_hex(32))"
-2. Give it to the web app as the SECRET_KEY environment variable (with Docker Compose, usually a line
-   in the .env file) or as a Docker secret named secret_key. If there are both, the secret is used.
-3. Start the app again, and keep this key. Changing it later logs everyone out.
+2. Give it to the web app and the worker as the SECRET_KEY environment variable (with Docker Compose,
+   usually a line in the .env file) or as a Docker secret named secret_key. If there are both, the
+   secret is used.
+3. Start the app again, and keep this key. Changing it later logs everyone out, and everyone has to
+   reconnect Google Drive.
 
 Login is on unless you turn it off. If only you use the app, on the computer it runs on, you can do without:
 set AUTH_MODE=NONE and publish the port as 127.0.0.1:8000:8000, so that no other computer can reach it.

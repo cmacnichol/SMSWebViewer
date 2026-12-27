@@ -17,6 +17,7 @@ from app.core.security import check_api_token
 from app.models.call import Call
 from app.models.mms import MMS, MMSPart
 from app.models.sms import SMS
+from app.services.groups import find_groups, group_name, in_group, members_of
 from app.services.message_status import message_status
 
 logger = logging.getLogger(__name__)
@@ -59,11 +60,24 @@ def apply_tenant_filter(stmt, model):
     return stmt.where(model.user_id == uid)
 
 
+async def _members(session, normalized_number: str) -> dict:
+    """What to add to an answer about this thread, which is nothing if it isn't a group."""
+    groups = await members_of(session, apply_tenant_filter, [normalized_number])
+    return {"members": groups[normalized_number]} if groups else {}
+
+
+async def _with_members(session, normalized_number: str, messages: list[dict]) -> list[dict]:
+    """The messages, after an item with the members if they are from a group."""
+    members = await _members(session, normalized_number)
+    return [{"type": "group", **members}, *messages] if members and messages else messages
+
+
 @mcp.tool()
 async def query_contacts(search: str) -> list[dict]:
     """Look up contacts by name or normalized phone number. Search string must be 1-200 characters.
     Some senders have a name or an email address instead of a number. In every other tool, use a contact's
     normalized_address as the normalized_number, exactly as it is here.
+    Group conversations are contacts too, and are found by the name or number of any member. They have a list of members.
     """
     if not search or len(search) > 200:
         return [{"error": "Search string must be between 1 and 200 characters."}]
@@ -80,14 +94,15 @@ async def query_contacts(search: str) -> list[dict]:
                     SMS.contact_name.ilike(pattern),
                     SMS.normalized_address.ilike(pattern),
                     SMS.address.ilike(pattern),
-                )
+                ),
+                ~in_group(SMS.normalized_address),
             )
         )
         stmt = apply_tenant_filter(stmt, SMS)
         stmt = stmt.group_by(SMS.normalized_address, SMS.contact_name).limit(50)
         
         result = await session.execute(stmt)
-        return [
+        contacts = [
             {
                 "normalized_address": r.normalized_address,
                 "contact_name": r.contact_name,
@@ -95,11 +110,22 @@ async def query_contacts(search: str) -> list[dict]:
             }
             for r in result.all()
         ]
+        groups = await find_groups(session, apply_tenant_filter, search)
+        return contacts + [
+            {
+                "normalized_address": group["normalized_address"],
+                "contact_name": group_name(group["members"]),
+                "message_count": group["message_count"],
+                "members": group["members"],
+            }
+            for group in groups[:50]
+        ]
 
 
 @mcp.tool()
 async def search_messages(query: str, limit: int = 50) -> list[dict]:
     """Full-text search across all SMS and MMS messages. Query must be 1-500 characters.
+    A message in a group conversation has a list of the group's members.
     The status says whether a message was really sent. Drafts and failed messages have the direction "sent" too."""
     if not query or len(query) > 500:
         return [{"error": "Search query must be between 1 and 500 characters."}]
@@ -162,14 +188,19 @@ async def search_messages(query: str, limit: int = 50) -> list[dict]:
                     "status": message_status(r.msg_box),
                 }
             )
-        return results[:limit]
+        results = results[:limit]
+        groups = await members_of(session, apply_tenant_filter, {r["address"] for r in results})
+        for r in results:
+            if members := groups.get(r["address"]):
+                r |= {"contact": group_name(members), "members": members}
+        return results
 
 
 @mcp.tool()
 async def get_conversation_context(
     normalized_number: str, last_n: int = 20
 ) -> list[dict]:
-    """Retrieve the last N messages with a specific number. 
+    """Retrieve the last N messages with a specific number. For a group, the first item lists its members.
     If a message contains media, it will list the attachment IDs which can be retrieved using the get_media_attachment tool.
     The status says whether a message was really sent. Drafts and failed messages have the direction "sent" too.
     """
@@ -228,7 +259,7 @@ async def get_conversation_context(
             
         combined.sort(key=lambda x: x["date_ms"], reverse=True)
         results = combined[:last_n]
-        return list(reversed(results))
+        return await _with_members(session, normalized_number, list(reversed(results)))
 
 @mcp.tool()
 async def get_media_attachment(mms_id: int, part_id: int):
@@ -272,11 +303,12 @@ async def get_call_stats(normalized_number: str) -> dict:
             "missed": missed,
             "total_duration_seconds": total_duration,
             "average_duration_seconds": round(avg_duration, 1),
+            **await _members(session, normalized_number),
         }
 
 @mcp.tool()
 async def get_recent_active_contacts(limit: int = 10) -> list[dict]:
-    """Return the most recently active contacts/conversations."""
+    """Return the most recently active contacts/conversations. Group conversations have a list of members."""
     async with async_session_maker() as session:
         stmt = (
             select(
@@ -284,6 +316,7 @@ async def get_recent_active_contacts(limit: int = 10) -> list[dict]:
                 SMS.contact_name,
                 func.max(SMS.date_ms).label("last_active")
             )
+            .where(~in_group(SMS.normalized_address))
         )
         stmt = apply_tenant_filter(stmt, SMS)
         stmt = (
@@ -292,7 +325,7 @@ async def get_recent_active_contacts(limit: int = 10) -> list[dict]:
             .limit(limit)
         )
         results = (await session.execute(stmt)).all()
-        return [
+        contacts = [
             {
                 "normalized_address": r.normalized_address,
                 "contact_name": r.contact_name,
@@ -301,12 +334,25 @@ async def get_recent_active_contacts(limit: int = 10) -> list[dict]:
             }
             for r in results
         ]
+        for group in (await find_groups(session, apply_tenant_filter))[:limit]:
+            last_active = group["last_message_date"]
+            contacts.append(
+                {
+                    "normalized_address": group["normalized_address"],
+                    "contact_name": group_name(group["members"]),
+                    "last_active_ms": last_active,
+                    "last_active_date": datetime.fromtimestamp(last_active / 1000).strftime("%Y-%m-%d %H:%M:%S") if last_active else None,
+                    "members": group["members"],
+                }
+            )
+        return sorted(contacts, key=lambda contact: contact["last_active_ms"], reverse=True)[:limit]
 
 @mcp.tool()
 async def get_messages_by_date_range(
     normalized_number: str, start_date_iso: str, end_date_iso: str
 ) -> list[dict]:
     """Retrieve messages with a specific number within a date range. Dates should be ISO format (e.g. 2024-01-01T00:00:00).
+    For a group, the first item lists its members.
     The status says whether a message was really sent. Drafts and failed messages have the direction "sent" too."""
     try:
         start_dt = datetime.fromisoformat(start_date_iso.replace("Z", "+00:00"))
@@ -368,7 +414,7 @@ async def get_messages_by_date_range(
             })
             
         combined.sort(key=lambda x: x["date_ms"])
-        return combined
+        return await _with_members(session, normalized_number, combined)
 
 @mcp.tool()
 async def get_database_stats() -> dict:
@@ -405,7 +451,7 @@ async def get_database_stats() -> dict:
 
 @mcp.tool()
 async def get_conversation_text(normalized_number: str, days: int = 30) -> str:
-    """Retrieve the raw text of the conversation over the last X days. 
+    """Retrieve the raw text of the conversation over the last X days. For a group, the first line lists its members.
     Useful for feeding into an LLM to generate summaries of the conversation."""
     try:
         now_ms = int(datetime.now().timestamp() * 1000)
@@ -455,10 +501,14 @@ async def get_conversation_text(normalized_number: str, days: int = 30) -> str:
             return f"No messages found in the last {days} days."
             
         combined.sort(key=lambda x: x["date_ms"])
+        members = (await _members(session, normalized_number)).get("members")
         
         lines = []
+        if members:
+            people = (f"{m['name']} ({m['address']})" if m["name"] else m["address"] for m in members)
+            lines.append(f"Group conversation with {', '.join(people)}")
         for c in combined:
-            speaker = "Me" if c["is_me"] else c["contact_name"]
+            speaker = "Me" if c["is_me"] else "A group member" if members else c["contact_name"]
             if c["status"] not in ("Received", "Sent"):
                 speaker += f" ({c['status']})"
             body = c["body"] or "[Media/Empty]"
@@ -482,6 +532,7 @@ async def get_communication_frequency(normalized_number: str) -> dict:
         
         sms_dates = (await session.execute(sms_stmt)).scalars().all()
         mms_dates = (await session.execute(mms_stmt)).scalars().all()
+        members = await _members(session, normalized_number)
 
     freq: dict[str, int] = {}
     for date_ms in sms_dates:
@@ -496,7 +547,8 @@ async def get_communication_frequency(normalized_number: str) -> dict:
     sorted_freq = dict(sorted(freq.items()))
     return {
         "normalized_number": normalized_number,
-        "monthly_message_count": sorted_freq
+        "monthly_message_count": sorted_freq,
+        **members,
     }
 
 

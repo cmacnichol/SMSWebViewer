@@ -18,9 +18,3 @@ def known_bug(ticket: str):
 @known_bug("#48: numbers that only have calls are missing from the contact list")
 def test_a_number_with_only_calls_is_a_contact(admin):
     assert CLEO in {contact["normalized_address"] for contact in get_json(admin, "/api/contacts")}
-
-
-@known_bug("#60: the members' numbers of a group are run together into one")
-def test_a_group_is_not_one_long_number(admin):
-    (message,) = get_json(admin, "/api/search/global", q="bringing snacks")
-    assert message["normalized_address"] != "+141555501011415555010214155550103"

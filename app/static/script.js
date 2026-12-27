@@ -22,6 +22,7 @@ window.fetch = async function(...args) {
 // State
 let currentContact = null;
 let contactsData = [];
+const groupMembers = new Map(); // of each group that was in the contact list or a search result, by its address
 let conversationData = null; // all messages of the open conversation, once they have arrived
 let callsData = null; // the same for its calls
 let currentMessagesToRender = [];
@@ -39,6 +40,7 @@ let mustChangePassword = false; // see requireNewPassword
 const contactList = document.getElementById('contact-list');
 const chatWindow = document.getElementById('chat-window');
 const callsWindow = document.getElementById('calls-window');
+const groupInfo = document.getElementById('group-info');
 const contactSearch = document.getElementById('contact-search');
 const contactFilter = document.getElementById('contact-filter');
 const conversationSearch = document.getElementById('conversation-search');
@@ -98,6 +100,8 @@ function startView(contact) {
     callsData = null;
     currentMessagesToRender = [];
     jump = null;
+    groupInfo.open = false;
+    showGroupInfo();
     latestView = ++lastRequest;
     return latestView;
 }
@@ -108,6 +112,33 @@ function threadName(contactName, address) {
     if (contactName && contactName !== '(Unknown)') return contactName;
     if (!address.trim()) return 'No number';
     return /[\p{L}@]/u.test(address) ? address : contactName;
+}
+
+// ---- Groups ----
+function rememberGroups(threads) {
+    for (const thread of threads) {
+        if (thread.is_group) groupMembers.set(thread.normalized_address, thread.members);
+    }
+}
+
+// Lists the members above the conversation if it is with a group
+function showGroupInfo() {
+    const members = groupMembers.get(currentContact);
+    groupInfo.hidden = !members;
+    if (!members) return;
+    groupInfo.querySelector('.group-title').replaceChildren(groupMark(members), `: ${groupName(members)}`);
+    groupInfo.querySelector('ul').replaceChildren(...members.map(member => make('li', {},
+        member.name || member.address,
+        member.name ? make('div', { className: 'contact-number' }, member.address) : null)));
+}
+
+function groupName(members) {
+    return members.map(member => member.name || member.address).join(', ');
+}
+
+function groupMark(members) {
+    return make('span', { className: 'group-mark' },
+        make('i', { className: 'fas fa-users', ariaHidden: 'true' }), ` Group of ${members.length}`);
 }
 
 // ---- Global Search ----
@@ -133,6 +164,7 @@ globalSearchEl.addEventListener('keypress', async (e) => {
         try {
             const res = await fetch(`${API_BASE}/search/global?q=${encodeURIComponent(query)}`);
             const data = await res.json();
+            rememberGroups(data);
             if (view === latestView) renderGlobalSearchResults(data, query);
         } catch (e) {
             console.error('Global search failed', e);
@@ -155,9 +187,13 @@ function renderGlobalSearchResults(messages, query) {
         
         const address = msg.normalized_address;
         const name = threadName(msg.contact_name, address);
-        const displayContact = name && address && name !== address
+        let displayContact = name && address && name !== address
             ? [` ${name} `, make('small', { className: 'text-muted fw-normal ms-1' }, `(${address})`)]
             : [` ${name || address}`];
+        if (msg.is_group) {
+            displayContact = [make('span', { className: 'group-names', title: name }, name),
+                make('small', { className: 'text-muted fw-normal' }, groupMark(msg.members))];
+        }
         
         const isIncoming = msg.source === 'sms' ? msg.type === 1 : msg.type === 1;
         const icon = isIncoming ? 'fas fa-arrow-down text-success' : 'fas fa-arrow-up text-primary';
@@ -165,8 +201,8 @@ function renderGlobalSearchResults(messages, query) {
         const card = make('div', { className: 'card mb-2 border shadow-sm', style: 'cursor: pointer; transition: transform 0.2s;', tabIndex: 0 },
             make('div', { className: 'card-body p-3' },
                 make('div', { className: 'd-flex justify-content-between mb-1' },
-                    make('strong', {}, make('i', { className: 'fas fa-user-circle text-muted me-1' }), displayContact),
-                    make('small', { className: 'text-muted' }, dateStr)),
+                    make('strong', {}, msg.is_group ? null : make('i', { className: 'fas fa-user-circle text-muted me-1' }), displayContact),
+                    make('small', { className: `text-muted${msg.is_group ? ' beside-group' : ''}` }, dateStr)),
                 notSentMark(msg)
                     || make('div', { className: 'small text-muted mb-2' }, make('i', { className: icon }), ` ${msg.status}`),
                 make('div', { className: `message-bubble w-100 ${isIncoming ? 'incoming' : 'outgoing'}`, style: 'max-width: 100%' },
@@ -297,8 +333,10 @@ async function renderContacts(contacts) {
         const name = threadName(c.display_name, c.normalized_address) || 'Unknown';
         li.append(
             make('div', {},
-                make('div', { className: 'contact-name' }, name),
-                make('div', { className: 'contact-number' }, name === c.normalized_address ? '' : c.normalized_address)),
+                c.is_group ? make('div', { className: 'contact-name group-names', title: name }, name)
+                    : make('div', { className: 'contact-name' }, name),
+                make('div', { className: 'contact-number' },
+                    c.is_group ? groupMark(c.members) : name === c.normalized_address ? '' : c.normalized_address)),
             make('span', { className: 'contact-count' }, c.message_count));
         li.addEventListener('click', () => selectContact(c.normalized_address));
         li.addEventListener('keydown', (e) => {
@@ -870,6 +908,8 @@ async function triggerSync() {
     }
 }
 
+syncBtn.addEventListener('click', triggerSync);
+
 async function loadContacts() {
     const request = ++lastRequest;
     const search = contactSearch.value.trim();
@@ -880,6 +920,8 @@ async function loadContacts() {
         if (request < latestContacts || search !== contactSearch.value.trim() || filter !== contactFilter.value) return;
         latestContacts = request;
         contactsData = contacts;
+        rememberGroups(contacts);
+        showGroupInfo(); // a sync may have added the name of a member
         renderContacts(contacts);
     } catch (e) {
         console.error('Failed to load contacts:', e);
@@ -968,21 +1010,31 @@ document.getElementById('export-pdf').addEventListener('click', async (e) => {
     const drawable = (text) => text.replaceAll('\t', ' '.repeat(8))
         .replace(/[^\S\r\n]/g, ' ')
         .replace(/[^\0-\xFFŒœŠšŸŽžƒˆ˜–—‘’‚“”„†‡•…‰‹›€™]+/g, '[?]');
-    const name = threadName(conversationData[0].contact_name, currentContact) || 'Unknown';
+    let name = threadName(conversationData[0].contact_name, currentContact) || 'Unknown';
+    const members = groupMembers.get(currentContact);
+
+    // Starts a new page unless this many lines still fit on this one, which is 297 mm high
+    let y = 40;
+    const makeRoom = (lines) => {
+        if (y + (lines - 1) * 6 > 285) { doc.addPage(); y = 10; }
+    };
 
     doc.setFontSize(18);
     doc.text('Message Conversation', 10, 10);
     doc.setFontSize(12);
-    doc.text(`Contact: ${drawable(name)}`, 10, 20);
-    doc.text(`Number: ${drawable(currentContact)}`, 10, 30);
-
-    let y = 40;
+    if (members) {
+        const people = members.map(member => member.name ? `${member.name} (${member.address})` : member.address);
+        y = 20;
+        doc.splitTextToSize(`Group of ${members.length}: ${drawable(people.join(', '))}`, 190)
+            .forEach(line => { makeRoom(1); doc.text(line, 10, y); y += 6; });
+        y += 4;
+        const first = groupName(members.slice(0, 2)).slice(0, 80);
+        name = members.length > 2 ? `${first} and ${members.length - 2} more` : first;
+    } else {
+        doc.text(`Contact: ${drawable(name)}`, 10, 20);
+        doc.text(`Number: ${drawable(currentContact)}`, 10, 30);
+    }
     doc.setFontSize(10);
-
-    // Starts a new page unless this many lines still fit on this one, which is 297 mm high
-    const makeRoom = (lines) => {
-        if (y + (lines - 1) * 6 > 285) { doc.addPage(); y = 10; }
-    };
 
     conversationData.forEach((msg, i) => {
         const header = `${i + 1}. ${msg.status} (${drawable(msg.readable_date || '')})`;
@@ -1061,8 +1113,26 @@ function formatDuration(seconds) {
 // ---- Auth / Settings Actions ----
 const settingsModalEl = document.getElementById('settingsModal');
 const gdriveStatusEl = document.getElementById('gdrive-status');
+const gdriveMessageEl = document.getElementById('gdrive-message');
 const gdriveConnectContainer = document.getElementById('gdrive-connect-container');
 const gdriveSettingsContainer = document.getElementById('gdrive-settings-container');
+
+// How connecting Google Drive ended, by the word that the server puts in the address
+const CONNECT_RESULTS = {
+    declined: "Google Drive wasn't connected, because you didn't allow it at Google.",
+    expired: "Google Drive wasn't connected. Each attempt works only once and for 10 minutes, and only in the browser "
+        + 'and with the login that you started it with. Try again.',
+    failed: "Google Drive couldn't be connected. Try again. If that doesn't help, the web app's log says what went wrong.",
+    login: "Google Drive wasn't connected, because you aren't logged in at this address. Log in and try again.",
+};
+
+// Shows this in Settings until that is closed. Without any text, it hides the last message
+function showDriveMessage(...text) {
+    gdriveMessageEl.replaceChildren(...text);
+    gdriveMessageEl.classList.toggle('d-none', !text.length);
+}
+
+settingsModalEl.addEventListener('hidden.bs.modal', () => showDriveMessage());
 
 settingsModalEl.addEventListener('show.bs.modal', async () => {
     try {
@@ -1092,8 +1162,10 @@ settingsModalEl.addEventListener('show.bs.modal', async () => {
                 gdriveStatusEl.innerHTML = '<span class="badge bg-warning text-dark">Not Connected</span>';
                 gdriveConnectContainer.classList.remove('d-none');
                 document.getElementById('btn-connect-gdrive').innerHTML = '<i class="fab fa-google"></i> Connect Google Drive';
-                document.getElementById('btn-disconnect-gdrive').classList.add('d-none');
+                // A connection that can't be used can still be removed
+                document.getElementById('btn-disconnect-gdrive').classList.toggle('d-none', !data.problem);
                 gdriveSettingsContainer.classList.add('d-none');
+                if (data.problem) gdriveStatusEl.append(make('div', { className: 'text-danger mt-2' }, data.problem));
             }
         }
     } catch (e) {
@@ -1126,19 +1198,33 @@ settingsModalEl.addEventListener('show.bs.modal', async () => {
 document.getElementById('btn-connect-gdrive')?.addEventListener('click', async () => {
     try {
         const res = await fetch(`${API_BASE}/auth/login`);
-        const data = await res.json();
-        if (data.url) window.location.href = data.url;
+        if (!res.ok) return showDriveMessage(await readApiError(res));
+        const { url } = await res.json();
+        // Only this address gets the cookie that is needed to complete the connection
+        const returnsTo = new URL(new URL(url).searchParams.get('redirect_uri'));
+        if (returnsTo.hostname !== window.location.hostname && !confirm(
+            `Google will send you back to ${returnsTo.origin}, but you have opened the app at ${window.location.origin}. `
+            + 'Connecting only works if you open the app at the first address. Continue anyway?')) return;
+        window.location.href = url;
     } catch (e) {
         alert('Failed to initiate login: ' + e.message);
     }
 });
 
 document.getElementById('btn-disconnect-gdrive')?.addEventListener('click', async () => {
-    if (!confirm('Are you sure you want to disconnect Google Drive? This will clear your authentication tokens.')) return;
+    if (!confirm('Are you sure you want to disconnect Google Drive? Google also withdraws the access of this app, so other '
+        + 'users who have connected the same Google account have to reconnect.')) return;
     try {
         const res = await fetch(`${API_BASE}/auth/disconnect`, { method: 'POST' });
         if (res.ok) {
+            showDriveMessage();
             settingsModalEl.dispatchEvent(new Event('show.bs.modal'));
+            if (!(await res.json()).access_withdrawn) {
+                const link = { href: 'https://myaccount.google.com/connections', target: '_blank', rel: 'noopener' };
+                showDriveMessage("Google Drive is disconnected, and your login is deleted here. But the app couldn't tell "
+                    + 'Google to withdraw its access. You can do that yourself in your Google account: ',
+                    make('a', link, 'myaccount.google.com/connections'));
+            }
         } else {
             alert('Failed to disconnect Google Drive');
         }
@@ -1280,6 +1366,10 @@ document.getElementById('login-form')?.addEventListener('submit', async (e) => {
         btn.disabled = false;
         btn.innerHTML = originalBtnText;
     }
+});
+
+document.getElementById('btn-oidc-login').addEventListener('click', () => {
+    window.location.href = `${API_BASE}/user/oidc/login`;
 });
 
 document.getElementById('btn-logout')?.addEventListener('click', async (e) => {
@@ -1441,12 +1531,20 @@ document.getElementById('btn-copy-token')?.addEventListener('click', async () =>
     }
     // Check for auth callback
     const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.get('auth') === 'success') {
+    const connectResult = urlParams.get('auth');
+    if (connectResult === 'success' || Object.hasOwn(CONNECT_RESULTS, connectResult)) {
         window.history.replaceState({}, document.title, window.location.pathname);
-        setTimeout(() => {
-            const modal = new bootstrap.Modal(document.getElementById('settingsModal'));
-            modal.show();
-        }, 500);
+        if (connectResult === 'login') {
+            const errEl = document.getElementById('login-error');
+            errEl.textContent = CONNECT_RESULTS.login;
+            errEl.classList.remove('d-none');
+        } else {
+            if (connectResult !== 'success') showDriveMessage(CONNECT_RESULTS[connectResult]);
+            setTimeout(() => {
+                const modal = new bootstrap.Modal(document.getElementById('settingsModal'));
+                modal.show();
+            }, 500);
+        }
     }
 
     // Check user auth state

@@ -1,7 +1,7 @@
 """remove the text "null" from messages with contact cards and calendar items
 
 Revision ID: 6c2f9a4d8b01
-Revises: 08d96fab4e7c
+Revises: 5b1e8f3c7a90
 Create Date: 2026-12-27
 
 """
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = '6c2f9a4d8b01'
-down_revision: Union[str, Sequence[str], None] = '08d96fab4e7c'
+down_revision: Union[str, Sequence[str], None] = '5b1e8f3c7a90'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

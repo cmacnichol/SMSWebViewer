@@ -22,8 +22,8 @@ BEFORE = "19ea70bc5f8d"  # the last version that only kept the digits
 NOON = 1710504000000
 
 NAMES = ["GOOGLE", " Verizon ", "BANK24", "alerts@example.com", "4155550101@example.com", "T/Mobile", "銀行", "A|1"]
-NOT_NAMES = [ADA, "(415) 555-0102", "1-800-FLOWERS", f"{ADA}/TYPE=PLMN", "262966", "+999 12", "null", "", "---",
-             f"{ADA}~{BEN}", "GOOGLE~a@example.com"]  # fmt: skip
+GROUPS = [f"{ADA}~{BEN}", "GOOGLE~a@example.com"]  # these are repaired by the version after it, see test_groups_upgrade.py
+NOT_NAMES = [ADA, "(415) 555-0102", "1-800-FLOWERS", f"{ADA}/TYPE=PLMN", "262966", "+999 12", "null", "", "---"]
 VALID_NUMBERS = {
     ADA: ADA, "(415) 555-0102": BEN, "1-800-FLOWERS": "+18003569377", f"{ADA}/TYPE=PLMN": ADA,
 }  # fmt: skip
@@ -95,7 +95,7 @@ def _whole_backup():
     """Each sender with each kind of text, as rows of an earlier version, and as the files they were imported from."""
     rows = {"sms": [], "mms": [], "calls": [], "mms_parts": []}
     messages, calls = ET.Element("smses"), ET.Element("calls")
-    for number, address in enumerate(NAMES + NOT_NAMES):
+    for number, address in enumerate(NAMES + GROUPS + NOT_NAMES):
         for step, body in enumerate(TEXTS):
             date = NOON + number * 1000 + step
             text = {} if body is None else {"body": body}
@@ -129,10 +129,9 @@ def test_importing_the_same_backup_after_the_upgrade_adds_nothing(start):  # noq
         log_in_as_first_admin(client)
         threads = {contact["normalized_address"]: contact["message_count"] for contact in get_json(client, "/api/contacts")}
         in_each = 2 * len(TEXTS)
-        assert {name: threads.pop(name.strip()) for name in NAMES} == dict.fromkeys(NAMES, in_each)
+        assert {name: threads.pop(name.strip()) for name in NAMES + GROUPS} == dict.fromkeys(NAMES + GROUPS, in_each)
         assert threads == {
-            "": 4 * in_each, ADA: 2 * in_each, BEN: in_each, "+18003569377": in_each, "262966": in_each,
-            "+99912": in_each, ADA + BEN[1:]: in_each,
+            "": 3 * in_each, ADA: 2 * in_each, BEN: in_each, "+18003569377": in_each, "262966": in_each, "+99912": in_each,
         }  # fmt: skip
         assert len(get_json(client, "/api/conversations/T%2FMobile")) == in_each
 
@@ -143,8 +142,8 @@ def test_importing_the_same_backup_after_the_upgrade_adds_nothing(start):  # noq
             assert (added.get("sms", 0), added.get("mms", 0), added.get("calls", 0)) == (0, 0, 0)
 
     assert {table: database.contents()[table] for table in rows} == {table: after[table] for table in rows}
-    # Only the messages of named senders changed, and those without a real text, see test_contact_cards_upgrade.py
-    named = set(range(1, len(NAMES) * len(TEXTS) + 1))
+    # Only the messages of named senders and groups changed, and those without a real text, see test_contact_cards_upgrade.py
+    named = set(range(1, len(NAMES + GROUPS) * len(TEXTS) + 1))
     without_text = {number for number, row in enumerate(rows["mms"], start=1) if row["body"] in ("", "null")}
     for table, expected in {"sms": named, "mms": named | without_text, "calls": named, "mms_parts": set()}.items():
         changed = {old[0] for old, new in zip(before[table], after[table], strict=True) if old != new}

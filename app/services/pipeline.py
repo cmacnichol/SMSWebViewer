@@ -26,7 +26,8 @@ from app.services.gdrive import (
     download_xml,
     remove_old_downloads,
 )
-from app.services.normalization import compute_hash, normalize_phone
+from app.services.groups import names_in_backup
+from app.services.normalization import compute_hash, is_group, normalize_phone
 from app.services.notifier import notify_in_background, split_addresses
 from app.services.xml_parser import parse_calls_xml, parse_sms_mms_xml
 
@@ -225,11 +226,11 @@ def describe_failed_upload(error: Exception, added: dict) -> str:
     return f"{reason} The first part of this file was added ({counts}), and won't be stored twice."
 
 
-async def _save_failure(user_id: str, started: str, login: str, reason: str, stats: dict) -> None:
+async def _save_failure(user_id: str, started: str, connection_id: str | None, reason: str, stats: dict) -> None:
     """Save why a sync failed, and send an alert unless the user has already had one with the same reason.
 
-    `login` is the Google login the sync started with. The saved text says whether an alert was sent, so a user
-    who turns alerts on later still gets one.
+    `connection_id` is that of the Google login the sync started with. The saved text says whether an alert was sent,
+    so a user who turns alerts on later still gets one.
     """
     async with async_session_maker() as session:
         # The update comes first, because it makes other syncs of this user wait here until the commit. The web
@@ -248,7 +249,7 @@ async def _save_failure(user_id: str, started: str, login: str, reason: str, sta
         config = (await session.execute(select(AppConfig).where(AppConfig.user_id == user_id))).scalar_one()
 
         saved, alert = reason, False
-        if config.gdrive_refresh_token != login:
+        if not config.gdrive_refresh_token or config.gdrive_connection_id != connection_id:
             # The user has disconnected or reconnected since, so this is about a login they no longer use
             saved = RECONNECTED if config.gdrive_refresh_token else NOT_CONNECTED
         elif config.notify_on_failure and split_addresses(config.notification_urls):
@@ -331,6 +332,9 @@ def _read_messages(xml_file: BinaryIO, user_id: str) -> Iterator[dict]:
     for r in parse_sms_mms_xml(xml_file):
         norm = normalize_phone(r["address"], country)
         h = compute_hash(r["date_ms"], norm, r["msg_box"] if "_parts" in r else r["type"], r["body"])
+        if is_group(r["address"]) and not is_group(norm) and "," in (r["contact_name"] or ""):
+            # One person, who may be listed twice, with a name each time
+            r["contact_name"] = names_in_backup(r["address"], r["contact_name"]).get(norm, "(Unknown)")
         yield {**r, "normalized_address": norm, "hash": h, "user_id": user_id}
 
 
@@ -518,8 +522,8 @@ async def _run_pipeline(user_id: str, scheduled: bool) -> None:
             "stats": progress.added if any(progress.added.values()) else {},
         })
         try:
-            login = config.gdrive_refresh_token if config else None
-            await _save_failure(user_id, started, login, reason, sync["stats"])
+            connection_id = config.gdrive_connection_id if config else None
+            await _save_failure(user_id, started, connection_id, reason, sync["stats"])
         except Exception as saving_error:
             # When the disk is full, for example. Then only this process can remember that it sent an alert.
             logger.error(f"The failed sync of {user_id} couldn't be saved ({type(saving_error).__name__}).")

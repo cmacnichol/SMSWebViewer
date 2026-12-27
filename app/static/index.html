@@ -8,19 +8,10 @@
       name="description"
       content="Web-based viewer for SMS Backup & Restore XML files"
     />
-    <link
-      rel="stylesheet"
-      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css"
-    />
-    <link
-      rel="stylesheet"
-      href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css"
-    />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap"
-    />
-    <script defer src="script.js?v=1.5"></script>
+    <link rel="stylesheet" href="vendor/bootstrap/bootstrap.min.css" />
+    <link rel="stylesheet" href="vendor/fontawesome/css/all.min.css" />
+    <link rel="stylesheet" href="vendor/inter/wght.css" />
+    <script defer src="script.js?v=1.6"></script>
     <style>
       :root {
         --bg-primary: #f8f9fa;
@@ -36,7 +27,7 @@
       }
 
       * {
-        font-family: "Inter", sans-serif;
+        font-family: "Inter Variable", sans-serif;
       }
 
       body {
@@ -179,6 +170,56 @@
       #contact-list .list-group-item.active .contact-number {
         color: rgba(255, 255, 255, 0.85);
       }
+      /* The names of a large group end after three lines. All of them are above the open conversation. */
+      .group-names {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 3;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+      }
+      .group-mark {
+        white-space: nowrap;
+      }
+      .beside-group {
+        flex: none; /* The names would leave no room for the date */
+        max-width: 40%;
+        margin-left: 0.75rem;
+      }
+      #group-info {
+        background-color: var(--bg-secondary);
+        border: 1px solid var(--border-color);
+        border-radius: 8px;
+        font-size: 0.85rem;
+      }
+      #group-info summary {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.4rem 0.75rem;
+      }
+      #group-info .group-names {
+        flex: 1;
+        -webkit-line-clamp: 2;
+      }
+      #group-info .group-mark {
+        font-weight: 600;
+      }
+      #group-info[open] summary .fa-chevron-down {
+        transform: rotate(180deg);
+      }
+      #group-info ul {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+        gap: 0.4rem 1rem;
+        max-height: 40vh;
+        overflow-y: auto;
+        list-style: none;
+        margin: 0;
+        padding: 0.25rem 0.75rem 0.6rem;
+        overflow-wrap: anywhere;
+      }
+
       .contact-count {
         font-size: 0.7rem;
         background: var(--accent);
@@ -626,7 +667,6 @@
           <button
             id="sync-btn"
             class="btn btn-sm btn-outline-primary"
-            onclick="triggerSync()"
           >
             <i class="fas fa-sync-alt"></i> Sync Now
           </button>
@@ -776,6 +816,15 @@
             </div>
           </div>
 
+          <!-- The members, if the open conversation is with a group -->
+          <details id="group-info" class="mb-2" hidden>
+            <summary>
+              <span class="group-title group-names"></span>
+              <i class="fas fa-chevron-down" aria-hidden="true"></i>
+            </summary>
+            <ul aria-label="Group members"></ul>
+          </details>
+
           <!-- Content Tabs -->
           <ul class="nav nav-tabs mb-2" id="content-tabs">
             <li class="nav-item">
@@ -899,7 +948,6 @@
               <button
                 id="btn-oidc-login"
                 class="btn btn-outline-primary w-100"
-                onclick="window.location.href = '/api/user/oidc/login'"
               >
                 <i class="fab fa-openid"></i> Sign in with OIDC
               </button>
@@ -1198,6 +1246,11 @@
             <div id="gdrive-status" class="mb-3">
               <span class="badge bg-secondary">Checking status...</span>
             </div>
+            <div
+              id="gdrive-message"
+              class="alert alert-warning d-none"
+              role="alert"
+            ></div>
 
             <div id="gdrive-connect-container" class="d-none">
               <p class="text-muted small">
@@ -1339,7 +1392,7 @@
       </div>
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.4.0/jspdf.umd.min.js"></script>
+    <script src="vendor/bootstrap/bootstrap.bundle.min.js"></script>
+    <script src="vendor/jspdf/jspdf.umd.min.js"></script>
   </body>
 </html>
