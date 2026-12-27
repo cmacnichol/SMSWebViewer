@@ -98,7 +98,7 @@ Your first password is in the log, which `docker-compose logs smsviewer` shows. 
 
 ## Features
 
-- **Automated Sync Pipeline** - A background worker automatically pulls the latest XML backups directly from your Google Drive. Schedule it daily, hourly, or run it manually. Schedules need the worker container, which the Docker Compose and Swarm setups include.
+- **Automated Sync Pipeline** - A background worker automatically imports every new XML backup in your [Google Drive folder](#which-files-a-sync-imports). Schedule it daily, hourly, or run it manually. Schedules need the worker container, which the Docker Compose and Swarm setups include.
 - **Dynamic OAuth Integration** - Securely connect your Google account via a standard OAuth2 flow right from the UI.
 - **Fast, Deduplicated Ingestion** - Uses a normalized SQLite database to deduplicate messages and calls based on content hashes. Works seamlessly with multi-GB backups.
 - **Global Full-Text Search** - Instantly search for keywords across all your contacts and conversations simultaneously. Clicking any search result instantly jumps you directly to its original context in the chat thread.
@@ -402,7 +402,7 @@ When running SMS Web Viewer in a production environment (like Docker Swarm), the
 3. Click **Connect Google Drive** and authorize the app within 10 minutes. (If you see an "unverified app" warning, click Advanced -> Go to SMS Web Viewer).
 4. Once connected, reopen Settings and select your Sync Folder from the dropdown.
 5. Choose your Background Sync Schedule (e.g., Every hour, Daily at 2AM).
-6. Click **Save Settings** and then click **Sync Now** to run your first ingestion!
+6. Click **Save Settings** and then click **Sync Now** to run your first ingestion! It [imports every backup](#which-files-a-sync-imports) in the folder.
 
 Senders that have a name or an email address instead of a number, such as `GOOGLE`, each have their own conversation under exactly that name, so `GOOGLE` and `Google` are two. Messages without a number or a name are together in one conversation called "No number", and so are calls from hidden numbers.
 
@@ -410,13 +410,27 @@ The contact list starts with the latest message. Next to each contact is the num
 
 In a group, messages are marked "Unknown sender" if the backup doesn't tell for certain who sent them.
 
-Versions before 2.0 didn't store who sent a message in a group, nor contact cards, calendar items and other text files that came with a picture message. To add them to messages you already have, import the backup again. The next Google Drive sync does that by itself, even if the backup hasn't changed. If you upload your backups, upload them once more. No message is stored twice, and the page says how many missing senders and attachments were added.
+Versions before 2.0 didn't store who sent a message in a group, nor contact cards, calendar items and other text files that came with a picture message. To add them to messages you already have, import the backup again. The next Google Drive sync does that by itself with your newest backup, even if it hasn't changed. If that one doesn't have all your messages, or if you upload your backups, upload them once more. No message is stored twice, and the page says how many missing senders and attachments were added.
+
+### Which files a sync imports
+
+A sync imports every backup in the folder that is new or has changed since the last sync, one after another, from the oldest to the newest. While it runs, the page says which one it is at.
+
+- **Names:** A word in the file name has to begin with `sms` or `calls`, as in `sms-20240315120000.xml`. Subfolders aren't read.
+- **Other files** with such a name, for example a document, are skipped, and the page names them next to the result of the sync. That includes backups that are compressed or encrypted. If your backup app makes those, turn that off in its settings.
+- **The first sync of a folder** imports all backups in it, because each can have messages that the others don't have. It starts with the newest, so you soon see your latest messages. If you keep many large backups, the rest can take hours. To avoid that, first move old backups that you don't need to another folder.
+- **Changing the folder** in Settings imports the backups in the new one. If you change it back, only those that were added in the meantime are imported.
+- **If one backup can't be imported**, for example because it is damaged, the others still are. The page and the alert name it, and every sync downloads it again and tries once more until that works. If the file is damaged, delete it from the folder and make a new backup on your phone.
+
+Versions before 2.0 only read the newest backup of messages and the newest one of calls at each sync. After an upgrade, the backups up to your last sync count as imported, so the whole folder isn't downloaded again. If each of your backups has only the messages since the one before, some may never have been imported. Upload those files to add them. No message is stored twice.
+
+### Pauses and interruptions
 
 Scheduled syncs are paused while Google Drive isn't connected, because your Google login expired or because you disconnected it. Once you reconnect, they go on with the same schedule and folder.
 
 Each user has one import at a time, which is either a sync or an upload. While it runs, the page shows how far it is, **Sync Now** and **Upload XML** tell you to wait, and a scheduled sync skips its turn. Others can go on using the app, and import their own backups.
 
-If the app or the worker is restarted or updated during a sync, the page says that the sync was interrupted. Click **Sync Now** or wait for the next scheduled sync. If it happens during an upload, upload the file again. In both cases, the messages that were already saved stay, and nothing is missed or stored twice.
+If the app or the worker is restarted or updated during a sync, the page says that the sync was interrupted. Click **Sync Now** or wait for the next scheduled sync, which goes on with the backup that wasn't finished. If it happens during an upload, upload the file again. In both cases, the messages that were already saved stay, and nothing is missed or stored twice.
 
 ## Exports
 
@@ -455,7 +469,7 @@ You can configure the application to send notifications when a sync adds somethi
 3. Toggle whether you want alerts on Sync Success, Sync Failure, or both.
 4. Click **Test Notification** to verify your configuration. If an address doesn't work, you are told which one and why.
 
-With **Notify on Sync Failure** on, you get one alert when your Google login expires, and one when syncs start to fail for another reason. There are no more alerts until a sync has succeeded or fails for a different reason. Disconnecting Google Drive yourself sends no alert, and neither does a sync that was interrupted by a restart.
+With **Notify on Sync Failure** on, you get one alert when your Google login expires, and one when syncs start to fail for another reason, or when a backup can't be imported. There are no more alerts until a sync has succeeded or fails for a different reason. Disconnecting Google Drive yourself sends no alert, and neither does a sync that was interrupted by a restart.
 
 ### Services on your own network
 

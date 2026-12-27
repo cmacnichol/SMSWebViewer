@@ -101,8 +101,10 @@ def _fill(database, *backups, version=ONE_COPY_PER_MESSAGE):  # noqa: F811
     database.execute(
         f"INSERT INTO users (id, username, role, password_hash) VALUES ('ada', 'admin', 'admin', NULL),"
         f" ('ben', 'ben', 'user', '{_hash(BENS_PASSWORD)}')",
-        "INSERT INTO app_config (id, user_id, sync_schedule, last_sms_modified, last_calls_modified) VALUES"
-        f" (1, 'ada', 'manual', '{MARK}', '{MARK}'), (2, 'ben', 'manual', '{MARK}', '{MARK}')",
+        "INSERT INTO app_config (id, user_id, sync_schedule, gdrive_sync_folder_id, last_sms_modified,"
+        " last_calls_modified) VALUES"
+        f" (1, 'ada', 'manual', 'made-up-folder', '{MARK}', '{MARK}'),"
+        f" (2, 'ben', 'manual', 'made-up-folder', '{MARK}', '{MARK}')",
     )
     first_id = 1
     for user, content in backups:
@@ -240,7 +242,7 @@ def test_the_next_sync_with_google_drive_adds_what_is_missing(web_app, google): 
     database, ada, ben = web_app(*backups, version=BEFORE)  # noqa: F811
     assert database.drive_marks() == {"ada": (False, True), "ben": (True, True)}
     google.logins.add("made-up-login")
-    database.execute("UPDATE app_config SET gdrive_refresh_token = 'made-up-login', gdrive_sync_folder_id = 'made-up-folder'")
+    database.execute("UPDATE app_config SET gdrive_refresh_token = 'made-up-login'")
 
     google.requests.clear()
     nothing = {"sms": 0, "mms": 0, "calls": 0, "missing_attachments": 0, "missing_senders": 0}

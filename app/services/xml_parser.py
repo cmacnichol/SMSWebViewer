@@ -8,11 +8,13 @@ with streaming iterparse.
 """
 
 import base64
+import io
 import logging
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 from typing import BinaryIO
+from xml.parsers.expat import errors
 
 try:
     from defusedxml.ElementTree import DefusedXMLParser
@@ -66,6 +68,11 @@ _UNFINISHED = re.compile(
 )
 _LONGEST_UNFINISHED = len("&#55356;&#57134")
 
+ENDS_EARLY = {
+    errors.codes[error]
+    for error in (errors.XML_ERROR_NO_ELEMENTS, errors.XML_ERROR_UNCLOSED_TOKEN, errors.XML_ERROR_PARTIAL_CHAR)
+}
+
 
 def _join_halves(block: bytes) -> bytes:
     """Write emoji with one code each. A half on its own becomes the replacement character."""
@@ -114,6 +121,31 @@ def _finished_elements(xml_file: BinaryIO) -> Iterator[ET.Element]:
             yield elem
             if depth == 1:
                 root.clear()  # it would keep every message, although nothing needs them any more
+
+
+class NotABackup(Exception):
+    """The file is something else, such as a compressed file or a web page."""
+
+
+def backup_kind(xml_file: BinaryIO) -> str | None:
+    """Return "smses" or "calls", with which a backup begins, or None if the file ends before that.
+
+    Raises NotABackup if it begins with anything else. Leaves the file at its end, so that more can be written.
+    """
+    xml_file.seek(0)
+    try:
+        _, root = next(ET.iterparse(_WithJoinedHalves(xml_file), events=("start",), parser=DefusedXMLParser()))
+    except ET.ParseError as error:
+        if error.code in ENDS_EARLY:
+            return None
+        raise NotABackup from None
+    except ValueError:  # from DefusedXMLParser. The backup app doesn't use what that refuses
+        raise NotABackup from None
+    finally:
+        xml_file.seek(0, io.SEEK_END)
+    if root.tag not in ("smses", "calls"):
+        raise NotABackup
+    return root.tag
 
 
 # The backup app writes "null" where there is no value, for example as the text of a contact card, which has data instead.

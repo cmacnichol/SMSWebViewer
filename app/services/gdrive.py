@@ -11,8 +11,9 @@ import socket
 import ssl
 import tempfile
 import time
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, NamedTuple
 from urllib.parse import urlencode
+from xml.etree.ElementTree import ParseError
 
 import httplib2
 from google.auth.exceptions import RefreshError, TransportError
@@ -28,6 +29,7 @@ from app.core.database import async_session_maker
 from app.core.encryption import NoSecretKey, OtherSecretKey, decrypt, encrypt
 from app.models.config import AppConfig
 from app.services.notifier import notify_in_background
+from app.services.xml_parser import backup_kind
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +61,16 @@ NO_CONNECTION = (
     ssl.SSLError,
 )
 
+# Google's names for reasons to refuse a request that apply to all files
+NOT_ABOUT_THE_FILE = {
+    "accessNotConfigured",
+    "dailyLimitExceeded",
+    "domainPolicy",
+    "insufficientPermissions",
+    "rateLimitExceeded",
+    "userRateLimitExceeded",
+}
+
 
 class DriveProblem(Exception):
     """Why Google Drive can't be used, in words for the user.
@@ -83,15 +95,20 @@ def _google_code(error: RefreshError | HttpError) -> str | None:
     return code if isinstance(code, str) else None
 
 
+def _answer(error: HttpError) -> str:
+    code = _google_code(error)
+    return f"Google Drive answered with error {error.status_code}{f' ({code})' if code else ''}"
+
+
 def _describe(error: Exception) -> str:
-    code = _google_code(error) if isinstance(error, (RefreshError, HttpError)) else None
+    code = _google_code(error) if isinstance(error, RefreshError) else None
     if isinstance(error, HttpError):
         advice = (
             "Check in Settings that the chosen folder still exists."
             if error.status_code == 404
             else "The app's log has the details."
         )
-        return f"Google Drive answered with error {error.status_code}{f' ({code})' if code else ''}. {advice}"
+        return f"{_answer(error)}. {advice}"
     if isinstance(error, RefreshError) and code and not error.retryable:
         return (
             f"Google refused to renew the login ({code}). The owner of this app should check GCP_CLIENT_ID and "
@@ -229,64 +246,74 @@ async def _save_renewed_login(this_login: tuple, creds: Credentials) -> None:
         await session.commit()
 
 
-def _resolve_newest_file(service, folder_id: str, is_calls: bool) -> str:
-    """Find the newest XML file in the specified folder based on type."""
-    query = f"'{folder_id}' in parents and trashed = false"
-    
-    if is_calls:
-        query += " and name contains 'calls'"
-    else:
-        query += " and name contains 'sms'"
+class ListedFile(NamedTuple):
+    id: str
+    name: str
+    kind: str  # "sms" or "calls", with which a word in its name begins
+    is_document: bool  # made with Google's own apps, so there is no file to download
+    modified: str
 
-    results = (
-        service.files()
-        .list(
-            q=query,
-            fields="files(id, name, modifiedTime)",
-            orderBy="modifiedTime desc",
-            pageSize=10,
+
+def list_files(service, folder_id: str, kind: str) -> list[ListedFile]:
+    """All files in the folder that have a word in their name that begins with "sms" or "calls"."""
+    files, page = {}, None
+    while True:
+        answer = (
+            service.files()
+            .list(
+                q=f"'{folder_id}' in parents and trashed = false and name contains '{kind}'",
+                fields="nextPageToken, files(id, name, mimeType, modifiedTime)",
+                orderBy="modifiedTime",
+                pageSize=1000,
+                pageToken=page,
+            )
+            .execute()
         )
-        .execute()
-    )
-    files = results.get("files", [])
-
-    if not files:
-        file_type = "calls" if is_calls else "sms"
-        raise FileNotFoundError(
-            f"No {file_type} XML files found in the configured Google Drive folder."
-        )
-
-    selected = files[0]
-    mod_time = selected.get("modifiedTime", "")
-    logger.info(
-        f"Resolved newest file: '{selected['name']}' "
-        f"(id={selected['id']}, modified={mod_time})"
-    )
-    return selected["id"], mod_time
+        for file in answer.get("files", []):
+            google_type = file.get("mimeType", "").partition("application/vnd.google-apps.")[2]
+            if google_type != "folder":
+                # A file that changes meanwhile can be on two pages. The last one counts
+                details = kind, bool(google_type), file.get("modifiedTime", "")
+                files[file["id"]] = ListedFile(file["id"], file["name"], *details)
+        page = answer.get("nextPageToken")
+        if not page:
+            return list(files.values())
 
 
-def _download_file(service, file_id: str, progress_callback=None) -> BinaryIO:
-    """Download a file from Google Drive to a temporary file, and return that.
+class FileProblem(Exception):
+    """Google doesn't give out one file, but may give out others. The text is for the user."""
 
-    It has no name on the disk, and is gone when it is closed or when the app ends for any reason.
+
+def _download_file(service, file_id: str, progress_callback: Callable[[int], None]) -> tuple[BinaryIO, str] | None:
+    """Download a file from Google Drive to a temporary file, and return that with what backup_kind() says about it.
+
+    It has no name on the disk, and is gone when it is closed or when the app ends for any reason. Returns None if the
+    file isn't in Google Drive any more. Raises NotABackup without downloading all of a large file.
     """
     request = service.files().get_media(fileId=file_id)
     fh = tempfile.TemporaryFile()
     try:
         downloader = MediaIoBaseDownload(fh, request)
-        done = False
+        done, kind = False, None
         while not done:
             status, done = downloader.next_chunk()
-            if status:
-                pct = int(status.progress() * 100)
-                if progress_callback:
-                    progress_callback(pct)
+            progress_callback(int(status.progress() * 100))
+            kind = kind or backup_kind(fh)
+        if not kind:
+            raise ParseError("The file ends before the backup begins")
         fh.seek(0)
+    except HttpError as error:
+        fh.close()
+        if error.status_code == 404:
+            return None
+        if error.status_code in (401, 429) or _google_code(error) in NOT_ABOUT_THE_FILE:
+            raise
+        raise FileProblem(_answer(error)) from error
     except BaseException:
         fh.close()
         raise
     logger.info("Downloaded the backup")
-    return fh
+    return fh, kind
 
 
 def remove_old_downloads(user_id: str) -> None:
@@ -302,35 +329,8 @@ def remove_old_downloads(user_id: str) -> None:
                 path.unlink()
 
 
-async def download_xml(is_calls: bool = False, last_modified: str | None = None, user_id: str = None, progress_callback=None) -> tuple[BinaryIO | None, str | None]:
-    """Download the newest XML backup file from the configured Google Drive folder.
-
-    Args:
-        is_calls: If True, look for calls backup; otherwise SMS/MMS.
-        last_modified: The last known modifiedTime to check against.
-        user_id: The ID of the user requesting the download.
-        progress_callback: Optional function to call with download percentage.
-
-    Returns:
-        Tuple of (the downloaded XML file, to be closed by the caller, or None if skipped, new modifiedTime)
-    """
-    if not user_id:
-        raise ValueError("user_id must be provided for download_xml")
-
-    async with async_session_maker() as session:
-        stmt = select(AppConfig).where(AppConfig.user_id == user_id)
-        config = (await session.execute(stmt)).scalar_one_or_none()
-        if not config or not config.gdrive_sync_folder_id:
-            raise NeedsSetup(NO_FOLDER)
-        folder_id = config.gdrive_sync_folder_id
-
-    def _sync_download(service):
-        resolved_id, mod_time = _resolve_newest_file(service, folder_id, is_calls)
-        
-        if last_modified and mod_time and mod_time <= last_modified:
-            logger.info(f"File hasn't changed since {last_modified}. Skipping download.")
-            return None, mod_time
-            
-        return _download_file(service, resolved_id, progress_callback), mod_time
-
-    return await use_drive(user_id, _sync_download)
+async def download_backup(
+    user_id: str, file: ListedFile, progress_callback: Callable[[int], None]
+) -> tuple[BinaryIO, str] | None:
+    """Download a file, see _download_file(). The caller has to close it."""
+    return await use_drive(user_id, lambda service: _download_file(service, file.id, progress_callback))

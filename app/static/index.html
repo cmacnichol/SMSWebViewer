@@ -75,6 +75,7 @@
         flex-wrap: wrap;
         gap: 10px;
         font-size: 0.85rem;
+        overflow-wrap: anywhere; /* names of files can be long */
         transition: background-color 0.3s ease;
       }
 
@@ -90,6 +91,7 @@
         border-radius: 50%;
         background-color: #28a745;
         display: inline-block;
+        flex-shrink: 0;
       }
 
       #sync-bar .sync-dot.error {
@@ -1302,7 +1304,9 @@
                   <option value="">Loading folders...</option>
                 </select>
                 <div class="form-text mt-1">
-                  Select the folder containing your XML backups.
+                  Select the folder containing your XML backups. The first sync
+                  imports all of them, which can take hours if there are many
+                  large ones.
                 </div>
               </div>
               <div class="mb-3">

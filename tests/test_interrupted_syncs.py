@@ -20,6 +20,7 @@ import pytest
 from app.services.pipeline import INTERRUPTED
 from tests.conftest import POSTGRES_SERVER, REPO, SANDBOX, _temporary_postgres_database
 from tests.support import (
+    ADA,
     GoogleStandIn,
     checked,
     connect_drive,
@@ -178,6 +179,26 @@ def test_a_restart_in_the_middle_of_a_sync(start, web_apps, google, temporary_fo
     import_backup(first.client, "messages.xml")
     import_backup(first.client, "calls.xml")
     assert _everything(first.client) == synced
+
+
+def test_a_restart_between_two_backups(web_apps, google):
+    """The next sync goes on with the backup that wasn't finished, and doesn't download the others again."""
+    first, second = web_apps
+    for day in (1, 2, 3):
+        backup = f'<smses><sms address="{ADA}" date="{day}" type="1" body="{day}" /></smses>'
+        google.put(f"sms-{day}.xml", backup, f"2024-03-0{day}T02:00:00.000Z")
+    google.hold("sms-1.xml")
+    first.sync(google)
+    google.wait_for("sms-1.xml")
+    first.kill()
+    assert second.end_of_sync() == CUT_SHORT
+    assert google.downloads() == ["sms-3.xml", "sms-1.xml"]  # a first sync starts with the newest
+
+    google.answer_new_requests()
+    second.sync(google)
+    assert second.end_of_sync() == SUCCESS
+    assert google.downloads() == ["sms-1.xml", "sms-2.xml"]
+    assert get_json(second.client, "/api/stats")["total_sms"] == 3
 
 
 def test_restarting_the_web_app_while_the_worker_syncs(start, web_apps, google):

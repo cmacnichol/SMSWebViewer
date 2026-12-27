@@ -80,7 +80,9 @@ def test_another_import_has_to_wait(start, web_apps, google, begin, tmp_path, ki
     let_go_on = begin(kind, first, "saved", 3)
     before = _status(second)
     assert (before["status"], before["error"] or "") == RUNNING
-    assert before["stats"] == {"processing": "SMS/MMS", "processed": 100}  # such a small file is read all at once
+    # Such a small file is read all at once. A sync has the calls to import too
+    of_several = {"backup": 1, "backups": 2} if kind == "sync" else {}
+    assert before["stats"] == {"processing": "SMS/MMS", "processed": 100} | of_several
 
     for copy in (first, second):
         assert _answer(copy.client.post("/api/sync")) == BUSY

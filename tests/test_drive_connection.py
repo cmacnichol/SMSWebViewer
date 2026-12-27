@@ -153,7 +153,7 @@ def test_a_login_that_expires_between_the_two_downloads(live_app, user, google, 
 
     monkeypatch.setattr(pipeline, "ingest_sms_mms_file", withdraw_and_ingest)
     assert _sync(live_app, user) == ("error", gdrive.LOGIN_EXPIRED)
-    assert google.requests == ["list", "messages.xml", "list", "token"]
+    assert google.requests == ["list", "list", "messages.xml", "calls.xml", "token"]
     assert alerts == [LOGIN_EXPIRED]
 
 
@@ -331,7 +331,7 @@ def test_errors_that_contain_messages_are_not_repeated(live_app, user, alerts, m
 
     monkeypatch.setattr(pipeline, "ingest_sms_mms_file", fail)
     assert _sync(live_app, user) == _sync(live_app, user)
-    assert _status(user)[1].startswith("Something unexpected went wrong (ValueError).")
+    assert "messages.xml (ValueError, see the app's log)" in _status(user)[1]
     assert len(alerts) == 1
     assert "Dear" not in alerts[0][1]
 
@@ -363,10 +363,11 @@ def test_an_alert_is_sent_when_nothing_can_be_saved(live_app, user, google, aler
 
 def test_a_damaged_backup(live_app, user, google, alerts, monkeypatch, tmp_path):
     monkeypatch.setattr("tests.support.BACKUPS", tmp_path)
+    (tmp_path / "calls.xml").write_text("<calls />")
     for text in ("<smses><sms", "<smses>\n<sms/>\n<sms"):
         (tmp_path / "messages.xml").write_text(text)
         status, error = _sync(live_app, user)
-        assert (status, error[:32]) == ("error", "The newest backup can't be read,")
+        assert (status, "messages.xml (damaged or incomplete)" in error) == ("error", True)
     assert len(alerts) == 1
 
 
