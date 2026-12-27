@@ -40,6 +40,7 @@ OPEN_TO_EVERYONE = {
     "POST /api/user/logout",
     "GET /api/user/oidc/login",
     "GET /api/user/oidc/callback",
+    "GET /api/auth/callback",  # only sends the browser to the page, see test_connecting_drive.py
 }
 # These don't say which method they take. A new one has to be added here
 MOUNTS = {"/static": "GET", "/mcp/sse": "GET", "/mcp/messages": "POST"}

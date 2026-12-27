@@ -4,6 +4,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import select
 
+from app.core.config import get_settings, secret_key_problem
 from app.core.database import async_session_maker, init_db
 from app.models.config import AppConfig
 from app.services.pipeline import run_ingestion_pipeline
@@ -68,6 +69,11 @@ from pathlib import Path
 async def main():
     logger.info("Initializing database from worker...")
     await init_db()
+    if problem := secret_key_problem(get_settings()):
+        logger.warning(
+            f"Scheduled syncs with Google Drive don't work, because SECRET_KEY {problem}. "
+            "Give the worker the same SECRET_KEY as the web app."
+        )
     
     logger.info("Starting background worker scheduler...")
     scheduler._eventloop = asyncio.get_running_loop()

@@ -1,7 +1,9 @@
 """The PDF export has every line of the conversation.
 
-The PDF library comes from another site, which is out of reach here, so a small stand-in records where each line goes.
+In most tests, a small stand-in for the PDF library records where each line goes. The last one uses the real library.
 """
+
+import re
 
 import pytest
 
@@ -99,3 +101,49 @@ def test_drafts_are_not_called_sent(page, admin):
         f"{number + n}. {status} (today)"
         for n, status in enumerate(["Sent", "Draft", "Failed", "Not sent", "Unknown status"], start=1)
     ]
+
+
+def _lines_in(pdf):
+    """The lines on each page of a real PDF, with their height in mm from the top. The library doesn't compress them."""
+    pages = re.findall(rb"\nstream\n(.*?)\nendstream", pdf, re.DOTALL)
+    line = re.compile(rb"[\d.]+ ([\d.]+) Td\n\(((?:\\.|[^\\)])*)\) Tj", re.DOTALL)
+
+    def read(height, text):
+        return re.sub(rb"\\(.)", rb"\1", text).decode("cp1252"), 297 - float(height) * 25.4 / 72
+
+    return [[read(*found) for found in line.findall(page)] for page in pages]
+
+
+def test_the_real_library(complete_page, admin):
+    awkward = [
+        "Tacos 🌮 at 8\u202fPM, “déjà vu”… 5 €\ttab",
+        "back\\slash (paren) ((unbalanced) <b>not bold</b> &amp; %PDF-1.3 endstream endobj",
+        "Привет",
+        "\n".join(f"Line {n:03}" for n in range(100)),
+        "o" * 700,
+        "The end",
+    ]
+    _import_messages(admin, awkward)
+    complete_page.goto("/static/index.html")
+    _open(complete_page, "Ada")
+    complete_page.locator(".message-row").first.wait_for()
+    with complete_page.expect_download() as download:
+        complete_page.locator("#export-pdf").dispatch_event("click")
+    assert download.value.suggested_filename == "Messages_Ada.pdf"
+    pdf = download.value.path().read_bytes()
+    assert pdf.startswith(b"%PDF-") and pdf.rstrip().endswith(b"%%EOF")
+
+    pages = _lines_in(pdf)
+    text = [line for page in pages for line, _ in page]
+    assert text[:3] == ["Message Conversation", "Contact: Ada", f"Number: {ADA}"]
+    number = len(MESSAGES["Ada"])
+    first = text.index("Tacos [?] at 8 PM, “déjà vu”… 5 €" + " " * 8 + "tab")
+    assert text[first + 2] == awkward[1]
+    assert text[first + 3 : first + 5] == [f"{number + 3}. Received ()", "[?]"]
+    assert text[first + 6 : first + 106] == awkward[3].split("\n")
+    assert "".join(text[first + 107 : -2]) == awkward[4]
+    assert text[-2:] == [f"{number + 6}. Received ()", "The end"]
+    for page in pages:
+        heights = [height for _, height in page]
+        assert 0 < heights[0] and heights[-1] <= BOTTOM
+        assert all(below - above > 5.9 for above, below in zip(heights, heights[1:]))

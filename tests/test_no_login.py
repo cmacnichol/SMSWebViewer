@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import expect
 
 from app.core.config import get_settings
-from tests.support import AiClient, checked, get_json, import_backup
+from tests.support import AiClient, answer_from_google, checked, get_json, import_backup
 from tests.test_api_tokens import create_token
 from tests.test_logging import start  # noqa: F401, a fixture
 from tests.test_upload_limits import MB, _status, _wait_until, connect  # noqa: F401, connect is a fixture
@@ -210,7 +210,7 @@ def test_starting_with_login_logs_no_warning(start):  # noqa: F811
 
 
 class OtherWebsite(http.server.ThreadingHTTPServer):
-    """A website that uses the app at `app_url`, and that sends people back to it like Google does."""
+    """A website that uses the app at `app_url`, and that sends people back to it at `answer` like Google does."""
 
     daemon_threads = True
 
@@ -223,7 +223,7 @@ class OtherWebsite(http.server.ThreadingHTTPServer):
             app_url = self.server.app_url
             if self.path == "/agree":
                 self.send_response(302)
-                self.send_header("Location", f"{app_url}/api/auth/callback?code=made-up-code")
+                self.send_header("Location", f"{app_url}{self.server.answer}")
                 self.end_headers()
                 return
             self.send_response(200)
@@ -279,6 +279,8 @@ def test_a_website_in_chrome(browser, live_app, anonymous, other_website, google
         page.locator("#link").click()
         expect(page.locator("#user-name-display")).to_have_text("admin")
         assert get_json(anonymous, "/api/auth/status")["connected"] is False
+        page.goto(live_app.url)
+        other_website.answer = answer_from_google(page.evaluate("fetch('/api/auth/login').then(r => r.json())")["url"])
         page.goto(website)
         page.locator("#agree").click()
         expect(page.locator("#user-name-display")).to_have_text("admin")

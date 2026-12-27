@@ -907,6 +907,8 @@ async function triggerSync() {
     }
 }
 
+syncBtn.addEventListener('click', triggerSync);
+
 async function loadContacts() {
     const request = ++lastRequest;
     const search = contactSearch.value.trim();
@@ -1110,8 +1112,26 @@ function formatDuration(seconds) {
 // ---- Auth / Settings Actions ----
 const settingsModalEl = document.getElementById('settingsModal');
 const gdriveStatusEl = document.getElementById('gdrive-status');
+const gdriveMessageEl = document.getElementById('gdrive-message');
 const gdriveConnectContainer = document.getElementById('gdrive-connect-container');
 const gdriveSettingsContainer = document.getElementById('gdrive-settings-container');
+
+// How connecting Google Drive ended, by the word that the server puts in the address
+const CONNECT_RESULTS = {
+    declined: "Google Drive wasn't connected, because you didn't allow it at Google.",
+    expired: "Google Drive wasn't connected. Each attempt works only once and for 10 minutes, and only in the browser "
+        + 'and with the login that you started it with. Try again.',
+    failed: "Google Drive couldn't be connected. Try again. If that doesn't help, the web app's log says what went wrong.",
+    login: "Google Drive wasn't connected, because you aren't logged in at this address. Log in and try again.",
+};
+
+// Shows this in Settings until that is closed. Without any text, it hides the last message
+function showDriveMessage(...text) {
+    gdriveMessageEl.replaceChildren(...text);
+    gdriveMessageEl.classList.toggle('d-none', !text.length);
+}
+
+settingsModalEl.addEventListener('hidden.bs.modal', () => showDriveMessage());
 
 settingsModalEl.addEventListener('show.bs.modal', async () => {
     try {
@@ -1141,8 +1161,10 @@ settingsModalEl.addEventListener('show.bs.modal', async () => {
                 gdriveStatusEl.innerHTML = '<span class="badge bg-warning text-dark">Not Connected</span>';
                 gdriveConnectContainer.classList.remove('d-none');
                 document.getElementById('btn-connect-gdrive').innerHTML = '<i class="fab fa-google"></i> Connect Google Drive';
-                document.getElementById('btn-disconnect-gdrive').classList.add('d-none');
+                // A connection that can't be used can still be removed
+                document.getElementById('btn-disconnect-gdrive').classList.toggle('d-none', !data.problem);
                 gdriveSettingsContainer.classList.add('d-none');
+                if (data.problem) gdriveStatusEl.append(make('div', { className: 'text-danger mt-2' }, data.problem));
             }
         }
     } catch (e) {
@@ -1175,19 +1197,33 @@ settingsModalEl.addEventListener('show.bs.modal', async () => {
 document.getElementById('btn-connect-gdrive')?.addEventListener('click', async () => {
     try {
         const res = await fetch(`${API_BASE}/auth/login`);
-        const data = await res.json();
-        if (data.url) window.location.href = data.url;
+        if (!res.ok) return showDriveMessage(await readApiError(res));
+        const { url } = await res.json();
+        // Only this address gets the cookie that is needed to complete the connection
+        const returnsTo = new URL(new URL(url).searchParams.get('redirect_uri'));
+        if (returnsTo.hostname !== window.location.hostname && !confirm(
+            `Google will send you back to ${returnsTo.origin}, but you have opened the app at ${window.location.origin}. `
+            + 'Connecting only works if you open the app at the first address. Continue anyway?')) return;
+        window.location.href = url;
     } catch (e) {
         alert('Failed to initiate login: ' + e.message);
     }
 });
 
 document.getElementById('btn-disconnect-gdrive')?.addEventListener('click', async () => {
-    if (!confirm('Are you sure you want to disconnect Google Drive? This will clear your authentication tokens.')) return;
+    if (!confirm('Are you sure you want to disconnect Google Drive? Google also withdraws the access of this app, so other '
+        + 'users who have connected the same Google account have to reconnect.')) return;
     try {
         const res = await fetch(`${API_BASE}/auth/disconnect`, { method: 'POST' });
         if (res.ok) {
+            showDriveMessage();
             settingsModalEl.dispatchEvent(new Event('show.bs.modal'));
+            if (!(await res.json()).access_withdrawn) {
+                const link = { href: 'https://myaccount.google.com/connections', target: '_blank', rel: 'noopener' };
+                showDriveMessage("Google Drive is disconnected, and your login is deleted here. But the app couldn't tell "
+                    + 'Google to withdraw its access. You can do that yourself in your Google account: ',
+                    make('a', link, 'myaccount.google.com/connections'));
+            }
         } else {
             alert('Failed to disconnect Google Drive');
         }
@@ -1329,6 +1365,10 @@ document.getElementById('login-form')?.addEventListener('submit', async (e) => {
         btn.disabled = false;
         btn.innerHTML = originalBtnText;
     }
+});
+
+document.getElementById('btn-oidc-login').addEventListener('click', () => {
+    window.location.href = `${API_BASE}/user/oidc/login`;
 });
 
 document.getElementById('btn-logout')?.addEventListener('click', async (e) => {
@@ -1490,12 +1530,20 @@ document.getElementById('btn-copy-token')?.addEventListener('click', async () =>
     }
     // Check for auth callback
     const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.get('auth') === 'success') {
+    const connectResult = urlParams.get('auth');
+    if (connectResult === 'success' || Object.hasOwn(CONNECT_RESULTS, connectResult)) {
         window.history.replaceState({}, document.title, window.location.pathname);
-        setTimeout(() => {
-            const modal = new bootstrap.Modal(document.getElementById('settingsModal'));
-            modal.show();
-        }, 500);
+        if (connectResult === 'login') {
+            const errEl = document.getElementById('login-error');
+            errEl.textContent = CONNECT_RESULTS.login;
+            errEl.classList.remove('d-none');
+        } else {
+            if (connectResult !== 'success') showDriveMessage(CONNECT_RESULTS[connectResult]);
+            setTimeout(() => {
+                const modal = new bootstrap.Modal(document.getElementById('settingsModal'));
+                modal.show();
+            }, 500);
+        }
     }
 
     // Check user auth state

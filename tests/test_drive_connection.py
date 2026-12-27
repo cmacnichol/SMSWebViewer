@@ -27,7 +27,7 @@ from app.core.database import async_session_maker, engine
 from app.models import AppConfig
 from app.services import gdrive, notifier, pipeline
 from tests.conftest import SANDBOX
-from tests.support import ai_client, checked, connect_drive, get_json
+from tests.support import ai_client, answer_from_google, checked, connect_drive, get_json
 
 LOGIN_EXPIRED = (
     "SMS Web Viewer - Action Required",
@@ -701,16 +701,18 @@ def test_schedules_of_others_go_on(live_app, user, regular_user, google, schedul
 
 @pytest.mark.parametrize(
     ("method", "path"),
-    [("POST", "/api/sync"), ("GET", "/api/gdrive/folders"), ("GET", "/api/auth/callback?code=made-up-code")],
+    [("POST", "/api/sync"), ("GET", "/api/gdrive/folders"), ("GET", "/api/auth/callback"), ("POST", "/api/auth/disconnect")],
 )
 def test_others_can_use_the_app_while_google_is_slow(live_app, user, regular_user, google, method, path):
     live_app.run(_change_saved(_user_id(user), gdrive_access_token=None))
+    if path == "/api/auth/callback":
+        path = answer_from_google(get_json(user, "/api/auth/login")["url"])
     answer_now = google.hold()
     waiting = threading.Thread(target=user.request, args=[method, path])
     waiting.start()
     try:
         google.wait_for_requests(1)
-        assert google.requests == ["token"]
+        assert google.requests == ["revoke" if path == "/api/auth/disconnect" else "token"]
         assert checked(regular_user.get("/api/contacts", timeout=5)).json() == []
     finally:
         google.answer_new_requests()

@@ -18,7 +18,7 @@ from tests.test_named_senders_upgrade import NOON, _key, _keys, _row, _run, _sto
 from tests.test_upgrade import ONE_COPY_PER_MESSAGE, UPGRADE_AND_DIE, Database, database  # noqa: F401, a fixture
 
 VERSION_1_3_4 = ONE_COPY_PER_MESSAGE
-BEFORE = "08d96fab4e7c"  # the last version that made one number out of a group
+BEFORE = "2d7c91e4a6b8"  # the last version that made one number out of a group
 TWENTY = [f"+141555502{n:02}" for n in range(20)]
 
 # Each group as a backup lists it, and the thread it belongs in

@@ -9,7 +9,7 @@ A modern, self-hosted web application that acts as a robust backend data pipelin
 
 ### Docker
 
-First create the private key that signs logins, and keep it in a file named `.env`. (No `openssl`? See [Signing Key](#signing-key).)
+First create the private key that signs logins and encrypts your Google Drive connection, and keep it in a file named `.env`. (No `openssl`? See [Signing Key](#signing-key).)
 ```bash
 echo "SECRET_KEY=$(openssl rand -hex 32)" >> .env
 ```
@@ -32,7 +32,7 @@ This runs the web app only. You can upload backups and use **Sync Now**, but **s
 
 ### Docker Compose
 
-This runs the web app and the worker that carries out scheduled syncs. If you haven't yet, create the private key that signs logins:
+This runs the web app and the worker that carries out scheduled syncs. If you haven't yet, create the private key that signs logins and encrypts your Google Drive connection:
 ```bash
 echo "SECRET_KEY=$(openssl rand -hex 32)" >> .env
 ```
@@ -48,12 +48,12 @@ services:
     # ${...} values come from the .env file
     environment:
       AUTH_MODE: ${AUTH_MODE:-BASIC}
-      SECRET_KEY: ${SECRET_KEY:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       TRUSTED_HOSTS: ${TRUSTED_HOSTS:-}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       # The worker below reuses these settings
       <<: &settings
+        SECRET_KEY: ${SECRET_KEY:-}
         DATABASE_URL: sqlite+aiosqlite:////data/smsviewer.db
         APP_HOST: 0.0.0.0
         APP_PORT: 8000
@@ -109,12 +109,13 @@ Your first password is in the log, which `docker-compose logs smsviewer` shows. 
 - **Multi-User Management** - Support for multiple users with configurable permission levels, role-based access control, and password authentication (can be disabled via `AUTH_MODE=NONE`).
 - **AI-Ready (MCP Enabled)** - Built with an integrated Model Context Protocol (FastMCP) server to expose your database to external AI agents securely. Generate personal [API tokens](#api-tokens) directly from the UI, which can only read messages and start a sync.
 - **Full Privacy** - No telemetry. Operates entirely on your local machine using your own Google API credentials.
+- **No Other Sites Needed** - Everything on the page comes from the app itself, so it also works without internet access, and opening it tells no other site about you. Only the descriptions of the web API for developers, at `/docs` and `/redoc`, load a library from jsDelivr, which your browser checks before it runs.
 - **Continuous Improvement** - See the [CHANGELOG](CHANGELOG.md) for the latest features, security patches, and memory optimizations.
 
 ## Tech Stack
 
 - **Backend**: Python 3.11 with FastAPI and SQLAlchemy
-- **Frontend**: Vanilla Javascript, HTML5, and Bootstrap 5.3
+- **Frontend**: Vanilla Javascript, HTML5, and Bootstrap 5.3. The libraries are in `app/static/vendor`, where `SOURCES.txt` lists their versions and checksums
 - **Database**: SQLite or PostgreSQL (stores messages, calls, configuration, and sync states)
 
 ## Data Persistence
@@ -152,6 +153,12 @@ Because this is a self-hosted application, you need to create your own Google OA
    - Under **Authorized redirect URIs**, add: `http://localhost:8000/api/auth/callback`
    - Copy your **Client ID** and **Client Secret**.
 
+### Google Drive Connection
+
+- **Connecting** works only in the browser and with the login that you started with, and only for 10 minutes. Open the app at the address that `OAUTH_REDIRECT_URI` starts with, because Google sends you back there. With the default, that is `http://localhost:8000`, not `http://127.0.0.1:8000`.
+- **Your Google login is saved encrypted** with your [`SECRET_KEY`](#signing-key). The web app and the worker both need the same one. If a sync says that it can't read or use the connection, check the key of the container that ran it. If you have changed the key on purpose, connect again.
+- **Disconnecting** deletes your Google login here, and then asks Google to withdraw the app's access. If Google can't be reached, the page says so, and you can do that yourself at [myaccount.google.com/connections](https://myaccount.google.com/connections). Google withdraws the access for the whole Google account. If other users of your install have connected the same one, they have to reconnect too. Their next sync tells them.
+
 ## Environment Variables
 
 You can configure the application by passing environment variables either via an `.env` file or by specifying them directly in your `docker-compose.yml` under the `environment:` section. Docker Compose only passes on the `.env` values that your `docker-compose.yml` refers to, such as `${GCP_CLIENT_ID:-}`.
@@ -165,13 +172,13 @@ You can configure the application by passing environment variables either via an
 - `APP_HOST` - The host IP the web server binds to (default: `0.0.0.0`).
 - `APP_PORT` - The internal port the web server listens on (default: `8000`).
 - `MAX_UPLOAD_GB` - The largest backup that can be uploaded from the web page, in GB (default: `4`). It doesn't affect Google Drive sync. While a file arrives, it needs as much free space in the container's `/tmp` folder. Importing a large backup needs hardly more memory than importing a small one. If you use a reverse proxy, it may have a lower limit of its own, such as `client_max_body_size` in Nginx.
-- `OAUTH_REDIRECT_URI` - The callback URI for Google OAuth. Must exactly match your GCP setting (default: `http://localhost:8000/api/auth/callback`).
+- `OAUTH_REDIRECT_URI` - The callback URI for Google OAuth. Must exactly match your GCP setting (default: `http://localhost:8000/api/auth/callback`). Open the app at the same address when you [connect Google Drive](#google-drive-connection).
 - `DEFAULT_COUNTRY_CODE` - The two-letter ISO country code used for normalizing phone numbers (default: `US`). Set it before your first import, and give the web app and the worker the same value. If the value differs or changes later, messages you already have can be stored a second time under a different number.
 - `TZ` - The time zone for sync schedules, such as `Europe/London` or `America/New_York` (default: `UTC`). Set it on the worker. With the default, "Daily at 2 AM" means 2 AM UTC.
 - `ALLOW_PRIVATE_NOTIFICATION_ADDRESSES` - Set to `true` to let notifications go to services on your own network (default: `false`). Set it on both the web app and the worker. See [Notifications](#notifications).
 - `LOG_LEVEL` - How much the web app and the worker write to their logs: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, from most to least (default: `INFO`). Set it on both. They won't start with any other value. `DEBUG` only adds what the worker's scheduler is doing. At every level, messages, passwords, tokens and notification addresses are left out, but phone numbers and user names are not. The only password that is ever shown is the random one for your [first login](#first-login).
 - `AUTH_MODE` - How people log in: `BASIC` with a password, `OIDC` with an OpenID Connect service, or `NONE` for no login (default: `BASIC`). The web app won't start with any other value. Read [Running Without Login](#running-without-login) before you choose `NONE`.
-- `SECRET_KEY` - The private key that signs logins. Required unless `AUTH_MODE` is `NONE`. See [Signing Key](#signing-key).
+- `SECRET_KEY` - The private key that signs logins and encrypts [Google Drive connections](#google-drive-connection). Set it on both the web app and the worker. Required, unless `AUTH_MODE` is `NONE` and you don't use Google Drive. See [Signing Key](#signing-key).
 - `ADMIN_PASSWORD` - The first password of the user `admin`, at least 8 characters (default: a random one, shown in the log). See [First Login](#first-login).
 - `TRUSTED_HOSTS` - The host names at which the app answers without login, separated by commas (default: `localhost,127.0.0.1,[::1]`). Only used if `AUTH_MODE` is `NONE`. See [Running Without Login](#running-without-login).
 - `TRUSTED_PROXIES` - The addresses or networks of your reverse proxy, separated by commas (default: none). Set it if you use one. See [Reverse Proxy](#reverse-proxy).
@@ -179,6 +186,8 @@ You can configure the application by passing environment variables either via an
 ### Signing Key
 
 With login on, anyone who knows your `SECRET_KEY` can log in as any user. The app therefore won't start if the key is missing, shorter than 32 characters, or an example that was published with this project.
+
+The key also encrypts the [Google Drive connections](#google-drive-connection) in the database. If you [run the app without login](#running-without-login), it starts without a key, but Google Drive doesn't work until you set one.
 
 Create a key with:
 ```bash
@@ -188,11 +197,11 @@ If you don't have `openssl`, Docker can create one:
 ```bash
 docker run --rm python:3.11-slim python -c "import secrets; print(secrets.token_hex(32))"
 ```
-Add `SECRET_KEY=<your key>` to your `.env` file, and check that the web app in your `docker-compose.yml` is given it. The worker doesn't need it.
+Add `SECRET_KEY=<your key>` to your `.env` file, and check that both the web app and the worker in your `docker-compose.yml` are given it:
 ```yaml
       SECRET_KEY: ${SECRET_KEY:-}
 ```
-Keep the same key from then on. Changing it logs everyone out.
+Keep the same key from then on. If you change it, everyone has to log in again and reconnect Google Drive.
 
 ### First Login
 
@@ -288,6 +297,8 @@ If there are several proxies in a row, list them all. Names don't work, only add
 
 From then on, always open the app through the proxy. A browser that is logged in over HTTPS can't also log in without it at the same host name. With Google Drive, change `OAUTH_REDIRECT_URI` to the new address too.
 
+The app tells browsers to run only its own scripts, and not to show it inside other sites, such as a dashboard that opens apps in a frame. Let the proxy pass on the headers `Content-Security-Policy`, `X-Frame-Options`, `X-Content-Type-Options` and `Referrer-Policy` as they are. If a proxy or a service such as Cloudflare adds its own scripts to pages, browsers refuse those. The app doesn't send `Strict-Transport-Security`, which makes browsers insist on HTTPS. Add it in the proxy if you want it.
+
 ### Running Without Login
 
 With `AUTH_MODE=NONE`, **anyone who can reach the app can read and change everything in it**. Choose this only if you are the only one who uses the app, and only on the computer it runs on. If you also open it on your phone or another computer, or if others use this computer, keep login on.
@@ -311,6 +322,8 @@ In this mode, the app refuses requests from other websites, because a page you o
 TRUSTED_HOSTS=localhost,127.0.0.1,[::1],sms.example.com
 ```
 The proxy must pass on the `Host` header as the browser sent it, including the port. `TRUSTED_HOSTS` doesn't keep other people out, because a program can claim to use any name. Only the published address, the proxy or a firewall can.
+
+To use Google Drive in this mode, set a private [`SECRET_KEY`](#signing-key) for the web app and the worker. The app encrypts your connection with it.
 
 If you turn login on later, `admin` gets its first password then.
 
@@ -385,7 +398,7 @@ When running SMS Web Viewer in a production environment (like Docker Swarm), the
 
 1. Access the web interface at `http://localhost:8000` and log in.
 2. Click the **Settings** gear icon in the top right.
-3. Click **Connect Google Drive** and authorize the app. (If you see an "unverified app" warning, click Advanced -> Go to SMS Web Viewer).
+3. Click **Connect Google Drive** and authorize the app within 10 minutes. (If you see an "unverified app" warning, click Advanced -> Go to SMS Web Viewer).
 4. Once connected, reopen Settings and select your Sync Folder from the dropdown.
 5. Choose your Background Sync Schedule (e.g., Every hour, Daily at 2AM).
 6. Click **Save Settings** and then click **Sync Now** to run your first ingestion!

@@ -1,7 +1,7 @@
 """rebuild group threads
 
 Revision ID: 5b1e8f3c7a90
-Revises: 08d96fab4e7c
+Revises: 2d7c91e4a6b8
 Create Date: 2026-12-27
 
 """
@@ -19,7 +19,7 @@ from app.core.config import get_settings
 
 # revision identifiers, used by Alembic.
 revision: str = '5b1e8f3c7a90'
-down_revision: Union[str, Sequence[str], None] = '08d96fab4e7c'
+down_revision: Union[str, Sequence[str], None] = '2d7c91e4a6b8'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
