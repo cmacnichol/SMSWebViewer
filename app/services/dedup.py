@@ -90,8 +90,10 @@ async def bulk_insert_mms(
 
 async def add_missing_details(
     session: AsyncSession, user_id: str, messages: list[tuple[list[str], str | None, list[dict]]]
-) -> tuple[int, int]:
-    """Add the sender and the parts that messages which are already there don't have yet. Returns how many of each.
+) -> tuple[set[int], int]:
+    """Add the sender and the parts that messages which are already there don't have yet.
+
+    Returns the ids of the messages that got a sender, and the number of parts.
 
     Each message comes with the hashes it can have, of which the first one that is in use counts, its sender if that is
     known, and its parts. A sender that is there stays. A part that is there without its data is completed, so that the
@@ -137,7 +139,24 @@ async def add_missing_details(
         await session.execute(update(table).where(table.c.id == bindparam("part_id")), completed)
     if missing:
         await session.execute(insert(MMSPart.__table__), missing)
-    return len(senders), len(completed) + len(missing)
+    return set(senders), len(completed) + len(missing)
+
+
+async def forget_senders(session: AsyncSession, user_id: str, messages: list[list[str]]) -> set[int]:
+    """Remove the sender of stored messages that can be from more than one person. Returns their ids.
+
+    Each message comes with the hashes it can have, of which the first one that is in use counts.
+    """
+    hashes = list({mms_hash for of_message in messages for mms_hash in of_message})
+    found = {}
+    for i in range(0, len(hashes), 500):
+        of_these = select(MMS.hash, MMS.id).where(MMS.user_id == user_id, MMS.hash.in_(hashes[i : i + 500]))
+        found.update((message.hash, message.id) for message in await session.execute(of_these))
+    ids = {next(found[mms_hash] for mms_hash in of_message if mms_hash in found) for of_message in messages}
+    table = MMS.__table__
+    statement = update(table).where(table.c.id == bindparam("message_id")).values(sender=None)
+    await session.execute(statement, [{"message_id": message_id} for message_id in ids])
+    return ids
 
 
 def _content(text: str | None, data: bytes | None) -> str | bytes | None:
