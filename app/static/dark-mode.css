@@ -102,6 +102,7 @@ body.dark-mode .call-item {
 body.dark-mode .call-icon.incoming { background: #1b3d2f; color: #4caf50; }
 body.dark-mode .call-icon.outgoing { background: #1a2744; color: #64b5f6; }
 body.dark-mode .call-icon.missed { background: #3d1b1b; color: #ef5350; }
+body.dark-mode .call-icon.other { background: #37404a; color: #cfd8dc; }
 
 /* Buttons */
 body.dark-mode .btn {

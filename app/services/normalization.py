@@ -55,6 +55,14 @@ def _is_placeholder(address: str | None) -> bool:
     return (address or "").strip().lower().startswith("insert-address-token")
 
 
+def normalize_caller(raw: str, country_code: str = "US") -> str:
+    """The same for the number of a call. A caller whose number was hidden has none.
+
+    Very old backups have -1, -2 or -3 instead of such a number, for an unknown or private one or a payphone.
+    """
+    return "" if raw in ("-1", "-2", "-3") else normalize_phone(raw, country_code)
+
+
 def _valid_number(text: str, country_code: str) -> str | None:
     try:
         parsed = phonenumbers.parse(text, country_code)

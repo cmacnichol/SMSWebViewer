@@ -203,6 +203,27 @@ def test_the_libraries_are_the_published_files():
         assert any(name.startswith(f"{folder}/LICENSE") for name in files)
 
 
+def test_every_icon_is_in_the_library():
+    """The browser shows nothing at all for an icon that Font Awesome only has in its paid version."""
+    styles = (LIBRARIES / "fontawesome/css/all.min.css").read_text(encoding="utf-8")
+    solid, brands = (
+        {name for names in re.findall(r"([^{}]+)\{--fa:", part) for name in re.findall(r"\.(fa-[a-z0-9-]+)", names)}
+        for part in styles.split("--fa-style-family-brands", 1)
+    )
+    assert "fa-phone" in solid - brands and "fa-google" in brands - solid
+    not_icons = {"fa-solid", "fa-brands", "fa-fw", "fa-spin"}
+
+    used = set()
+    for file in STATIC.glob("*.*"):
+        for names in re.findall(r"(?:\bfa[a-z]? )?\bfa-[a-z0-9-]+(?: fa-[a-z0-9-]+)*", file.read_text(encoding="utf-8")):
+            icons = brands if names.startswith(("fab ", "fa-brands ")) else solid
+            assert not names.startswith(("far ", "fa-regular ")), f"{names} in {file.name}: this font isn't bundled"
+            missing = set(re.findall(r"fa-[a-z0-9-]+", names)) - not_icons - icons
+            assert not missing, f"{file.name} has icons that the library doesn't have"
+            used.add(names)
+    assert len(used) > 30
+
+
 @pytest.fixture(params=["desktop light", "desktop dark", "phone light", "phone dark"])
 def look(request, complete_page, admin_backup):
     """The page with its libraries, on a computer or a phone, in light or dark mode."""

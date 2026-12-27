@@ -1,12 +1,11 @@
-"""Finds the threads with several people, and the names of their members.
+"""Threads with several people, and the names of their members. See contacts.py for the list of them.
 
 `owned` limits a query on a model to the messages or calls that the caller may read.
 """
 
-from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 
-from sqlalchemy import ColumnElement, Select, func, select, union_all
+from sqlalchemy import ColumnElement, Select, func, select, union, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing_extensions import TypedDict
 
@@ -25,13 +24,6 @@ Owned = Callable[[Select, type], Select]
 class Member(TypedDict):
     address: str
     name: str | None  # None if it isn't known
-
-
-class Group(TypedDict):
-    normalized_address: str
-    members: list[Member]
-    message_count: int
-    last_message_date: int
 
 
 def in_group(normalized_address: ColumnElement[str]) -> ColumnElement[bool]:
@@ -64,33 +56,31 @@ def names_in_backup(address: str, contact_name: str | None) -> dict[str, str]:
     return known
 
 
-async def find_groups(session: AsyncSession, owned: Owned, search: str | None = None) -> list[Group]:
-    """All groups, or those with this text in the name or number of a member. The one with the latest message is first."""
-    groups, texts = {}, defaultdict(list)
-    for address, sent_to, names, count, latest in await _listed_members(session, owned, in_group):
-        group = groups.setdefault(address, Group(normalized_address=address, message_count=0, last_message_date=latest))
-        group["message_count"] += count
-        group["last_message_date"] = max(latest, group["last_message_date"])
-        texts[address].append((sent_to, names))
-
-    found = []
-    for address, members in (await _with_names(session, owned, texts)).items():
-        # The backup's own texts can have a name without telling whose it is
-        searchable = (address, *(member["name"] for member in members), *(text for both in texts[address] for text in both))
-        if not search or any(search.casefold() in (text or "").casefold() for text in searchable):
-            found.append(groups[address] | {"members": members})
-    return sorted(found, key=lambda group: group["last_message_date"], reverse=True)
-
-
 async def members_of(session: AsyncSession, owned: Owned, addresses: Iterable[str]) -> dict[str, list[Member]]:
     """The members of each of these threads that is a group."""
     texts = {address: [] for address in addresses if is_group(address)}
     if texts:
         chosen = in_group if len(texts) > MOST_ADDRESSES else lambda column: column.in_(texts)
-        for address, sent_to, names, *_ in await _listed_members(session, owned, chosen):
+        for address, sent_to, names in await _listed_members(session, owned, chosen):
             if address in texts:
                 texts[address].append((sent_to, names))
-    return await _with_names(session, owned, texts)
+    # Someone has the same name here as in their own thread. If they have none, it comes from their calls
+    people = {member for address in texts for member in address.split(GROUP_SEPARATOR)}
+    names = await _names_of(session, owned, people)
+    return {address: list_members(address, of_group, names) for address, of_group in texts.items()}
+
+
+def list_members(address: str, texts: Iterable[tuple[str, str | None]], names: Mapping[str, str]) -> list[Member]:
+    """The members of a group, those with a name first. `texts` has how its messages list them and their names.
+
+    `names` has the names that people have by themselves, by address. For anyone else it comes from the group.
+    """
+    people, in_backup = address.split(GROUP_SEPARATOR), {}
+    if not all(member in names for member in people):
+        # If the messages have several names for someone, use the last one in the alphabet, as in ordinary threads
+        in_backup = dict(sorted(pair for text in texts for pair in names_in_backup(*text).items()))
+    members = [Member(address=member, name=names.get(member) or in_backup.get(member)) for member in people]
+    return sorted(members, key=lambda member: (member["name"] is None, (member["name"] or "").casefold(), member["address"]))
 
 
 async def senders_of(
@@ -112,40 +102,14 @@ async def senders_of(
 
 
 async def _listed_members(session: AsyncSession, owned: Owned, chosen: Callable) -> Iterable:
-    """How the messages in the chosen groups list the members and their names, with their number and latest date."""
-    messages = union_all(
-        *(
-            owned(select(model.normalized_address, model.address, model.contact_name, model.date_ms), model).where(
-                chosen(model.normalized_address)
-            )
-            for model in (SMS, MMS)
+    """How the messages in the chosen groups list the members and their names."""
+    listed = (
+        owned(select(model.normalized_address, model.address, model.contact_name), model).where(
+            chosen(model.normalized_address)
         )
-    ).subquery()
-    listed = messages.c.normalized_address, messages.c.address, messages.c.contact_name
-    return await session.execute(select(*listed, func.count(), func.max(messages.c.date_ms)).group_by(*listed))
-
-
-async def _with_names(
-    session: AsyncSession, owned: Owned, groups: dict[str, list[tuple[str, str | None]]]
-) -> dict[str, list[Member]]:
-    """The members of each group, those with a name first. `groups` has how its messages list them and their names.
-
-    Someone has the same name here as in their own thread. If they have none, it comes from their calls, and otherwise
-    from the group.
-    """
-    people = {member for address in groups for member in address.split(GROUP_SEPARATOR)}
-    names = await _names_of(session, owned, people)
-
-    result = {}
-    for address, texts in groups.items():
-        people, in_backup = address.split(GROUP_SEPARATOR), {}
-        if not all(member in names for member in people):
-            # If the messages have several names for someone, use the last one in the alphabet, as in ordinary threads
-            in_backup = dict(sorted(pair for text in texts for pair in names_in_backup(*text).items()))
-        members = [Member(address=member, name=names.get(member) or in_backup.get(member)) for member in people]
-        members.sort(key=lambda member: (member["name"] is None, (member["name"] or "").casefold(), member["address"]))
-        result[address] = members
-    return result
+        for model in (SMS, MMS)
+    )
+    return await session.execute(union(*listed))
 
 
 async def _names_of(session: AsyncSession, owned: Owned, people: set[str]) -> dict[str, str]:
