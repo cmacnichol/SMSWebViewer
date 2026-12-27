@@ -51,7 +51,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="SMS Web Viewer",
     description="SMS Backup & Restore viewer with Google Drive integration",
-    version="1.1.9",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -155,15 +155,25 @@ async def messages_asgi_app(scope, receive, send):
 app.mount("/mcp/messages", messages_asgi_app)
 
 
+class PageFiles(StaticFiles):
+    """Makes browsers ask for changes on each visit. Otherwise they can show the old page for weeks after an update."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"  # keep a copy, but check that it is still current
+        return response
+
+
 # Static files (frontend)
 static_dir = os.path.join(os.path.dirname(__file__), "static")
-app.mount("/static", StaticFiles(directory=static_dir), name="static")
+app.mount("/static", PageFiles(directory=static_dir), name="static")
 
 
 @app.get("/")
 async def root():
     """Redirect root to the frontend."""
-    return RedirectResponse(url="/static/index.html")
+    # Browsers may still have the page of version 1.3.4 or earlier under the address without a version
+    return RedirectResponse(url=f"/static/index.html?v={app.version}")
 
 
 @app.get("/health")

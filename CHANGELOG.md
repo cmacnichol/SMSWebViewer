@@ -5,6 +5,74 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-26
+
+This version changes the database, and some installs need new settings before it starts. Read the upgrade steps first.
+
+### Upgrading from 1.x
+
+1. **Create a signing key if login is on** (`AUTH_MODE` is `BASIC` or `OIDC`). The app no longer starts if `SECRET_KEY` is missing, shorter than 32 characters, or an example that was published with this project. Create a key with `openssl rand -hex 32`. A new key logs everyone out once. API tokens keep working.
+2. **Stop the web app and the worker, then back up the database.** With SQLite, copy the whole `data` folder. With PostgreSQL, use `pg_dump`. Earlier versions can't open an upgraded database, so you need this backup if you want to go back.
+3. **Update your Compose file** if you wrote your own. The [README](README.md#docker-compose) has a complete example.
+   - Use the image `ghcr.io/cmacnichol/smswebviewer`. The README of earlier versions had a wrong name.
+   - Add the `worker` service if it is missing. Without it, scheduled syncs don't run.
+   - Give the web app and the worker the same `DEFAULT_COUNTRY_CODE`. If they differ, messages can be stored twice.
+   - Set `start_period: 10m` in both health checks, so that Docker allows for a slow database upgrade.
+   - If you send notifications to a service on your own network, such as ntfy or Gotify, set `ALLOW_PRIVATE_NOTIFICATION_ADDRESSES=true` for both. This includes Tailscale addresses.
+4. **Check your secrets if you use Docker Swarm.** The app now reads them, and a secret wins over an environment variable. It therefore uses the database in your `database_url` secret, which earlier versions ignored.
+5. **Start the new version** and open its start address, such as `http://localhost:8000`. If the top of the page still says v1.3.4, reload it.
+
+The image tag `latest` now stands for this version. The tags `1` and `1.3` stay at 1.3.4.
+
+What you may notice afterwards:
+
+- **Alerts may start arriving** for notification addresses you saved earlier, because earlier versions couldn't send any. Alerts for failed syncs are on by default.
+- **Outside the US**, the next scheduled sync may add some messages a second time. Earlier versions stored numbers from scheduled syncs under US rules.
+- **With several users**, the next Google Drive sync downloads the backup again, to add messages that were skipped because another user already had them. Each user's copy takes its own space, and AI tokens that cover all users count every copy.
+
+### Added
+
+- **Import progress:** The page shows how far an upload or sync is. If a restart or update cuts one short, the page says so, and you can safely repeat it.
+- **Docker secrets:** Private settings can come from Docker secrets, as `docker-stack.yml` always intended.
+- **Settings:** `MAX_UPLOAD_GB` sets the largest upload (default 4). `LOG_LEVEL` now covers both the web app and the worker, and they don't start if its value is invalid. The Compose files also pass on `TZ`, the time zone for sync schedules.
+- **Accessibility:** Contacts and search results can be opened with the keyboard, and buttons and fields have labels for screen readers.
+
+### Changed
+
+- **Several users can import the same backup.** Each gets a complete copy. Before, a message that one user had was skipped for everyone else.
+- **Large imports** no longer slow the app down, and memory use no longer grows with the size of the backup. Each user has one import at a time.
+- **Damaged backups:** Messages before the damaged part are now kept, and the page says how many were added.
+- **Scheduled syncs pause** while Google Drive is disconnected, and go on with the same schedule once you reconnect.
+- **Failure alerts** are sent once for each problem, not after every failed sync.
+- **Attachments** other than common photos, videos and audio, including PDFs, now download instead of opening in the browser. The media ZIP uses the right file extensions.
+- **CSV exports:** Text that starts with `=`, `+`, `-` or `@` now has an apostrophe in front, including phone numbers such as `'+14155550101`. Scripts that read these files have to remove it. Excel now shows emoji and accents correctly.
+- **Removed settings:** `SYNC_SCHEDULE` and `RUN_MIGRATIONS` no longer do anything. You can leave them in your files.
+
+### Fixed
+
+- **Backups with emoji written as two codes** can be imported. Before, one such emoji made the whole file unreadable. Upload the backup again, or let the next Google Drive sync try it.
+- **Notifications** are sent. If an address doesn't work, the test button says which one and why.
+- **API tokens** can be created from the web page again.
+- **Global search** shows its results on phones.
+- **Conversations:** Messages keep their line breaks, dark mode covers every dialog, and one readable date label shows while you scroll. Switching contacts quickly always shows the right conversation.
+- **Your place is kept** in conversations and lists when a sync or upload finishes.
+- **Overlapping imports** no longer store attachments twice, and an interrupted import can be repeated without duplicates or gaps.
+- **Pictures** in a message keep their order on PostgreSQL.
+- **Starting up:** The web app and the worker can start at the same time. Databases created before version 1.2.0 are upgraded completely.
+- **Deleting a user** with thousands of picture messages takes seconds instead of minutes.
+- **Unreadable backups** show their real error in the log.
+- **After an update**, browsers show the new page. Before, they could keep the old one until you reloaded it.
+
+### Security
+
+- **Logins** are signed only with a key that is private to your install.
+- **Text** from backups, accounts and servers is always shown exactly as written.
+- **Attachments** never open as a page in the app.
+- **API tokens** follow the same rules for AI assistants (MCP) and the web API. Expired tokens are refused, and revoking a token also ends its open connections within about 5 seconds.
+- **Uploads** are checked for login and size before anything is stored. Other requests are limited to 64 KB.
+- **Notifications** to private and local network addresses are refused unless you allow them.
+- **Logs** no longer contain message text, searches, Google login codes or notification addresses. Phone numbers and user names can still appear.
+
 ## [1.3.4] - 2026-06-08
 
 ### Added
