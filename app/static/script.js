@@ -33,6 +33,7 @@ let jump = null; // a promise that ends when the page has scrolled to that searc
 let renderedCount = 0;
 const CHUNK_SIZE = 50;
 let maxUploadGB = null; // set by the server
+let mustChangePassword = false; // see requireNewPassword
 
 // DOM Elements
 const contactList = document.getElementById('contact-list');
@@ -1406,6 +1407,7 @@ document.getElementById('btn-copy-token')?.addEventListener('click', async () =>
         const meRes = await originalFetch(`${API_BASE}/user/me`);
         if (meRes.ok) {
             const me = await meRes.json();
+            if (me.must_change_password) return requireNewPassword();
             document.getElementById('user-menu').style.display = 'block';
             document.getElementById('btn-show-login').style.display = 'none';
             document.getElementById('user-name-display').textContent = me.username;
@@ -1422,6 +1424,7 @@ document.getElementById('btn-copy-token')?.addEventListener('click', async () =>
             }
             if (me.auth_mode === 'NONE') {
                 document.getElementById('btn-logout').style.display = 'none';
+                document.querySelector('[data-bs-target="#passwordModal"]').style.display = 'none';
             }
         } else {
             document.getElementById('user-menu').style.display = 'none';
@@ -1440,6 +1443,15 @@ document.getElementById('btn-copy-token')?.addEventListener('click', async () =>
 })();
 
 // ---- User Management & Password Change ----
+// The server refuses everything else until this account has a new password, so the dialog can't be closed
+function requireNewPassword() {
+    mustChangePassword = true;
+    const dialog = document.getElementById('passwordModal');
+    document.getElementById('password-required').classList.remove('d-none');
+    dialog.querySelector('.btn-close').classList.add('d-none');
+    new bootstrap.Modal(dialog, { backdrop: 'static', keyboard: false }).show();
+}
+
 document.getElementById('password-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = e.target.querySelector('button[type="submit"]');
@@ -1468,6 +1480,7 @@ document.getElementById('password-form')?.addEventListener('submit', async (e) =
             succEl.textContent = 'Password updated successfully!';
             succEl.classList.remove('d-none');
             e.target.reset();
+            if (mustChangePassword) window.location.reload();
         } else {
             errEl.textContent = data.detail || 'Failed to update password';
             errEl.classList.remove('d-none');

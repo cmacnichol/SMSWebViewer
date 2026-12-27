@@ -62,12 +62,30 @@ async def check_api_token(request: Request, db: AsyncSession) -> tuple[ApiToken,
     if refusal:
         logger.warning(f"API token refused for {request.client.host}: {refusal}")
         raise HTTPException(status_code=401, detail=refusal)
+    refuse_until_password_changed(found.User)
 
     # The token is valid. A rule about what a token may be used for belongs here, so that both routes follow it.
     return found.ApiToken, found.User
 
+def must_change_password(user: User) -> bool:
+    return settings.AUTH_MODE.upper() != "NONE" and user.must_change_password
+
+def refuse_until_password_changed(user: User) -> None:
+    """Refuse everything to an account whose password others may know, also what its API tokens ask for.
+
+    Whoever knew the password could have created those tokens.
+    """
+    if must_change_password(user):
+        raise HTTPException(status_code=403, detail="Log in on the web page and choose a new password first.")
+
 async def get_current_user(request: Request, db: AsyncSession = Depends(get_session)) -> User:
     """Dependency to retrieve the currently authenticated user."""
+    user = await get_user_choosing_password(request, db)
+    refuse_until_password_changed(user)
+    return user
+
+async def get_user_choosing_password(request: Request, db: AsyncSession = Depends(get_session)) -> User:
+    """Like get_current_user, but also for an account that must change its password. Only for what it needs for that."""
     # If auth is NONE, return the default admin
     if settings.AUTH_MODE.upper() == "NONE":
         res = await db.execute(select(User).where(User.role == "admin").limit(1))

@@ -22,10 +22,12 @@ import asyncpg
 import httpx
 import pytest
 from playwright.sync_api import sync_playwright
+from sqlalchemy import update
 from sqlalchemy.engine import make_url
 
 from app.core.config import Settings, get_settings  # importing this reads no settings yet
 
+FIRST_PASSWORD = "made-up-first-password"  # what the admin of a new install gets, and has to change
 REPO = Path(__file__).resolve().parent.parent
 _sandbox = tempfile.TemporaryDirectory(prefix="smsviewer-tests-", ignore_cleanup_errors=True)
 SANDBOX = Path(_sandbox.name).resolve()
@@ -63,6 +65,7 @@ os.environ.update(
     DATABASE_URL=DATABASE_URL,
     AUTH_MODE="BASIC",
     SECRET_KEY=secrets.token_hex(32),
+    ADMIN_PASSWORD=FIRST_PASSWORD,
     GCP_CLIENT_ID="",
     GCP_CLIENT_SECRET="",
     NO_PROXY="127.0.0.1",
@@ -78,7 +81,7 @@ with contextlib.chdir(SANDBOX):
     from app.core.database import engine
     from app.core.db_migration import run_multi_tenant_migration
     from app.main import app
-    from app.models import Base
+    from app.models import Base, User
 
     from tests.support import GoogleStandIn, LiveApp, checked, import_backup, log_in, redirect_google
 
@@ -137,6 +140,8 @@ async def _reset_database():
         for table in reversed(Base.metadata.sorted_tables):
             await connection.execute(table.delete())
         await run_multi_tenant_migration(connection)  # creates the default admin, as a new install does
+        # As if the admin had chosen this password. The first login of a new install is in test_first_login.py
+        await connection.execute(update(User).values(password_hash=security.get_password_hash("admin")))
 
 
 @pytest.fixture
