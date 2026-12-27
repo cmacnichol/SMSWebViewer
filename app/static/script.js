@@ -167,7 +167,8 @@ function renderGlobalSearchResults(messages, query) {
                 make('div', { className: 'd-flex justify-content-between mb-1' },
                     make('strong', {}, make('i', { className: 'fas fa-user-circle text-muted me-1' }), displayContact),
                     make('small', { className: 'text-muted' }, dateStr)),
-                make('div', { className: 'small text-muted mb-2' }, make('i', { className: icon }), isIncoming ? ' Received' : ' Sent'),
+                notSentMark(msg)
+                    || make('div', { className: 'small text-muted mb-2' }, make('i', { className: icon }), ` ${msg.status}`),
                 make('div', { className: `message-bubble w-100 ${isIncoming ? 'incoming' : 'outgoing'}`, style: 'max-width: 100%' },
                     highlighted(msg.body || '', query))));
         card.setAttribute('role', 'button');
@@ -350,21 +351,24 @@ function renderMessages(messages, append = false, forceChunkSize = null) {
     renderedCount += chunk.length;
 }
 
+function dayName(ms) {
+    return new Date(ms).toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+// Marks a draft, a failed message and any other that was neither received nor sent. The rest have no mark.
+function notSentMark(msg) {
+    if (msg.type === 1 || msg.type === 2) return null;
+    return make('div', { className: 'message-status mb-1' },
+        make('i', { className: 'fas fa-exclamation-circle me-1', ariaHidden: 'true' }), msg.status);
+}
+
 function messageRows(chunk) {
     const fragment = document.createDocumentFragment();
     let prevMsg = null;
 
     chunk.forEach((msg, i) => {
-        const msgDate = new Date(msg.date_ms);
-        const dateStr = msgDate.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
-        
-        let showDate = true;
-        if (prevMsg) {
-            const prevDateStr = new Date(prevMsg.date_ms).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
-            showDate = dateStr !== prevDateStr;
-        }
-
-        if (showDate) {
+        const dateStr = dayName(msg.date_ms);
+        if (!prevMsg || dateStr !== dayName(prevMsg.date_ms)) {
             fragment.appendChild(make('div', { className: 'date-divider' }, make('span', {}, dateStr)));
         }
 
@@ -434,6 +438,9 @@ function messageRows(chunk) {
             mediaContainer.appendChild(btn);
             bubble.appendChild(mediaContainer);
         }
+
+        const mark = notSentMark(msg);
+        if (mark) bubble.appendChild(mark);
 
         const timeEl = document.createElement('div');
         timeEl.className = 'message-time';
@@ -955,30 +962,38 @@ document.getElementById('export-pdf').addEventListener('click', async (e) => {
     }
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF();
+    // The PDF's font has the characters of Windows-1252. A single other one, such as an emoji, would garble its
+    // whole line and push the end of it off the page. Tabs would too, because they are drawn as 8 spaces.
+    const drawable = (text) => text.replaceAll('\t', ' '.repeat(8))
+        .replace(/[^\S\r\n]/g, ' ')
+        .replace(/[^\0-\xFFŒœŠšŸŽžƒˆ˜–—‘’‚“”„†‡•…‰‹›€™]+/g, '[?]');
     const name = threadName(conversationData[0].contact_name, currentContact) || 'Unknown';
 
     doc.setFontSize(18);
     doc.text('Message Conversation', 10, 10);
     doc.setFontSize(12);
-    doc.text(`Contact: ${name}`, 10, 20);
-    doc.text(`Number: ${currentContact}`, 10, 30);
+    doc.text(`Contact: ${drawable(name)}`, 10, 20);
+    doc.text(`Number: ${drawable(currentContact)}`, 10, 30);
 
     let y = 40;
     doc.setFontSize(10);
 
+    // Starts a new page unless this many lines still fit on this one, which is 297 mm high
+    const makeRoom = (lines) => {
+        if (y + (lines - 1) * 6 > 285) { doc.addPage(); y = 10; }
+    };
+
     conversationData.forEach((msg, i) => {
-        const msgType = msg.type === 1 ? 'Received' : 'Sent';
-        const header = `${i + 1}. ${msgType} (${msg.readable_date || ''})`;
-        const body = msg.body || '';
+        const header = `${i + 1}. ${msg.status} (${drawable(msg.readable_date || '')})`;
+        const body = drawable(msg.body || '');
         const lines = doc.splitTextToSize(body, 180);
 
+        makeRoom(2); // for the first line of the message too
         doc.setTextColor(100);
         doc.text(header, 10, y); y += 6;
         doc.setTextColor(50);
-        lines.forEach(line => { doc.text(line, 10, y); y += 6; });
+        lines.forEach(line => { makeRoom(1); doc.text(line, 10, y); y += 6; });
         y += 4;
-
-        if (y > 270) { doc.addPage(); y = 10; }
     });
 
     doc.save(`Messages_${name !== 'Unknown' ? name : currentContact}.pdf`);
@@ -1272,6 +1287,19 @@ document.getElementById('btn-logout')?.addEventListener('click', async (e) => {
     window.location.reload();
 });
 
+document.getElementById('btn-logout-everywhere')?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    if (!confirm('Log out on all your devices, including this one? Your API tokens keep working.')) return;
+    try {
+        const res = await originalFetch(`${API_BASE}/user/logout-everywhere`, { method: 'POST' });
+        // If this login has already ended, the page asks for a new one
+        if (!res.ok && res.status !== 401) throw new Error(await readApiError(res));
+        window.location.reload();
+    } catch (e) {
+        alert('You are still logged in: ' + e.message);
+    }
+});
+
 const tokensModalEl = document.getElementById('tokensModal');
 if (tokensModalEl) {
     tokensModalEl.addEventListener('show.bs.modal', loadTokens);
@@ -1442,6 +1470,7 @@ document.getElementById('btn-copy-token')?.addEventListener('click', async () =>
             }
             if (me.auth_mode === 'NONE') {
                 document.getElementById('btn-logout').style.display = 'none';
+                document.getElementById('btn-logout-everywhere').style.display = 'none';
                 document.querySelector('[data-bs-target="#passwordModal"]').style.display = 'none';
             }
         } else {

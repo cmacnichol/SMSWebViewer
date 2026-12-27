@@ -1,7 +1,7 @@
 """give named senders their own threads
 
 Revision ID: 08d96fab4e7c
-Revises: f7c85e9a3d6b
+Revises: 19ea70bc5f8d
 Create Date: 2026-12-27
 
 """
@@ -18,7 +18,7 @@ from app.core.config import get_settings
 
 # revision identifiers, used by Alembic.
 revision: str = '08d96fab4e7c'
-down_revision: Union[str, Sequence[str], None] = 'f7c85e9a3d6b'
+down_revision: Union[str, Sequence[str], None] = '19ea70bc5f8d'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

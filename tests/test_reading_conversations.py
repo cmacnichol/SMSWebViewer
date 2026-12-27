@@ -1,5 +1,7 @@
 """Conversations can be read as they were written, in light and dark mode, on a computer and a phone."""
 
+import re
+
 import pytest
 from playwright.sync_api import expect
 
@@ -24,7 +26,7 @@ BOOTSTRAP = """
 MESSAGES = {f"Day {day:02}, message {n}": day for day in range(1, 29) for n in range(1, 6 if day % 2 == 0 else 2)}
 
 DAY_NAMES = """days => days.map(day => new Date(Date.UTC(2024, 0, day, 12))
-    .toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" }))"""
+    .toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "short", day: "numeric" }))"""
 
 # Scrolls until the message with this text is right below the date label at the top
 SCROLL_BELOW_LABEL = """(list, text) => {
@@ -202,6 +204,26 @@ def test_date_labels_after_a_search_in_the_conversation(page):
     _expect_labels(page, range(1, 29))
     page.locator("#conversation-search").fill("message 5")
     _expect_labels(page, range(2, 29, 2))
+
+
+@pytest.mark.parametrize("newer", [50, 60], ids=["not yet loaded", "partly loaded"])
+def test_the_same_day_of_another_year(page, admin, newer):
+    """March 15 was a Friday in both years. Opening the conversation shows the last 50 messages."""
+    noon = {2019: 1552651200000, 2024: 1710504000000}
+    times = [noon[2019] + n for n in range(5)] + [noon[2024] + n for n in range(newer)]
+    texts = [{"address": ADA, "contact_name": "Ada", "type": "1", "body": "Hi", "date": str(time)} for time in times]
+    _import(admin, "sms", texts)
+    page.goto("/static/index.html")
+    _open(page, "Ada")
+    labels = page.locator(".date-divider")
+    expect(labels).to_have_text([re.compile("Fri.*2024")])
+    page.wait_for_function(ALL_IN_PLACE)
+
+    page.locator(CHAT).evaluate("list => { list.scrollTop = 0; }")
+    expect(page.locator(".message-row")).to_have_count(len(times))
+    expect(labels).to_have_text([re.compile("Fri.*2019"), re.compile("Fri.*2024")])
+    shown = page.locator(f"{CHAT} > *").evaluate_all("rows => rows.map(row => row.className.split(' ')[0])")
+    assert shown == ["date-divider", *["message-row"] * 5, "date-divider", *["message-row"] * newer]
 
 
 @pytest.mark.usefixtures("conversation")

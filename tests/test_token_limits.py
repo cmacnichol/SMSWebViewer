@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from fastapi.routing import iter_route_contexts
 from playwright.sync_api import expect
 from starlette.routing import Mount
 
@@ -46,8 +47,8 @@ MOUNTS = {"/static": "GET", "/mcp/sse": "GET", "/mcp/messages": "POST"}
 
 def _all_routes():
     """Return each route's name, and the method and path to request it with."""
-    for route in app.routes:
-        is_mount = isinstance(route, Mount)
+    for route in iter_route_contexts(app.routes):
+        is_mount = isinstance(route.original_route, Mount)
         for method in [MOUNTS[route.path]] if is_mount else route.methods - {"HEAD"}:
             yield f"{method} {route.path}", method, re.sub("{.+?}", "1", route.path) + "/" * is_mount
 

@@ -18,7 +18,7 @@ from tests.support import ADA, BEN, checked, get_json, log_in_as_first_admin
 from tests.test_logging import google, start  # noqa: F401, fixtures
 from tests.test_upgrade import UPGRADE_AND_DIE, Database, database  # noqa: F401, a fixture
 
-BEFORE = "f7c85e9a3d6b"  # the last version that only kept the digits
+BEFORE = "19ea70bc5f8d"  # the last version that only kept the digits
 NOON = 1710504000000
 
 NAMES = ["GOOGLE", " Verizon ", "BANK24", "alerts@example.com", "4155550101@example.com", "T/Mobile", "銀行", "A|1"]

@@ -198,8 +198,8 @@ def test_csv_export(page):
     _open_conversation(page)
     with page.expect_download() as download:
         page.locator("#export-csv").click()
-    with open(download.value.path(), encoding="utf-8-sig", newline="") as file:
-        _, row = csv.reader(file)
+    with open(download.value.path(), encoding="utf-16", newline="") as file:
+        _, row = csv.reader(file, delimiter="\t")
     assert row == [MARKUP, f"'{ADA}", MARKUP, "Received", "SMS", MARKUP]
 
 

@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     SECRET_KEY: str = ""  # signs logins, see require_private_signing_key()
     ADMIN_PASSWORD: str = ""  # the first admin's first password, see give_admin_a_password()
     TRUSTED_HOSTS: str = DEFAULT_TRUSTED_HOSTS  # only used without login, see no_login.py
+    TRUSTED_PROXIES: str = ""  # see proxies.py
 
     # OIDC Configuration
     OIDC_CLIENT_ID: str = ""

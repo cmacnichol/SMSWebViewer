@@ -4,24 +4,48 @@ import json
 import logging
 import os
 import contextvars
+import functools
 from datetime import datetime
 
-from mcp.server.fastmcp import FastMCP, Image
+from mcp.server.mcpserver import Image, MCPServer
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import selectinload
+from starlette.requests import Request
 
 from app.core.database import async_session_maker
+from app.core.security import check_api_token
 from app.models.call import Call
 from app.models.mms import MMS, MMSPart
 from app.models.sms import SMS
+from app.services.message_status import message_status
 
 logger = logging.getLogger(__name__)
 
-mcp = FastMCP("SMS Viewer")
+mcp = MCPServer("SMS Viewer")
+# Answer with text only. The package would otherwise add a second copy of every answer, as structured data
+mcp.tool = functools.partial(mcp.tool, structured_output=False)
 
-# Context variables populated by the FastAPI route
+# How long a connection that only listens can outlast its token. Messages are refused at once.
+MCP_RECHECK_SECONDS = 5
+
+# Whose messages the tools read, see use_access()
 mcp_user_id = contextvars.ContextVar("mcp_user_id", default=None)
 mcp_is_global = contextvars.ContextVar("mcp_is_global", default=False)
+
+
+async def check_mcp_token(request: Request) -> tuple:
+    """Return the token's id, owner and scope, or refuse the request the way the web API does."""
+    async with async_session_maker() as db:
+        api_token, user = await check_api_token(request, db)
+        return api_token.id, user.id, api_token.is_global
+
+
+def use_access(access: tuple) -> None:
+    """Let the tools read what this token may read. This lasts until the end of the request or program."""
+    _, user_id, is_global = access
+    mcp_user_id.set(user_id)
+    mcp_is_global.set(is_global)
+
 
 def apply_tenant_filter(stmt, model):
     """Applies the tenant user_id filter if the token is not global."""
@@ -75,7 +99,8 @@ async def query_contacts(search: str) -> list[dict]:
 
 @mcp.tool()
 async def search_messages(query: str, limit: int = 50) -> list[dict]:
-    """Full-text search across all SMS and MMS messages. Query must be 1-500 characters."""
+    """Full-text search across all SMS and MMS messages. Query must be 1-500 characters.
+    The status says whether a message was really sent. Drafts and failed messages have the direction "sent" too."""
     if not query or len(query) > 500:
         return [{"error": "Search query must be between 1 and 500 characters."}]
     async with async_session_maker() as session:
@@ -122,6 +147,7 @@ async def search_messages(query: str, limit: int = 50) -> list[dict]:
                     "body": r.body,
                     "date": r.readable_date,
                     "direction": "received" if r.type == 1 else "sent",
+                    "status": message_status(r.type),
                 }
             )
         for r in mms_results:
@@ -133,6 +159,7 @@ async def search_messages(query: str, limit: int = 50) -> list[dict]:
                     "body": r.body,
                     "date": r.readable_date,
                     "direction": "received" if r.msg_box == 1 else "sent",
+                    "status": message_status(r.msg_box),
                 }
             )
         return results[:limit]
@@ -144,6 +171,7 @@ async def get_conversation_context(
 ) -> list[dict]:
     """Retrieve the last N messages with a specific number. 
     If a message contains media, it will list the attachment IDs which can be retrieved using the get_media_attachment tool.
+    The status says whether a message was really sent. Drafts and failed messages have the direction "sent" too.
     """
     async with async_session_maker() as session:
         # Fetch SMS
@@ -174,6 +202,7 @@ async def get_conversation_context(
                 "body": r.body,
                 "date": r.readable_date,
                 "direction": "received" if r.type == 1 else "sent",
+                "status": message_status(r.type),
                 "date_ms": r.date_ms,
             })
             
@@ -192,6 +221,7 @@ async def get_conversation_context(
                 "body": r.body,
                 "date": r.readable_date,
                 "direction": "received" if r.msg_box == 1 else "sent",
+                "status": message_status(r.msg_box),
                 "date_ms": r.date_ms,
                 "attachments": attachments
             })
@@ -276,7 +306,8 @@ async def get_recent_active_contacts(limit: int = 10) -> list[dict]:
 async def get_messages_by_date_range(
     normalized_number: str, start_date_iso: str, end_date_iso: str
 ) -> list[dict]:
-    """Retrieve messages with a specific number within a date range. Dates should be ISO format (e.g. 2024-01-01T00:00:00)."""
+    """Retrieve messages with a specific number within a date range. Dates should be ISO format (e.g. 2024-01-01T00:00:00).
+    The status says whether a message was really sent. Drafts and failed messages have the direction "sent" too."""
     try:
         start_dt = datetime.fromisoformat(start_date_iso.replace("Z", "+00:00"))
         end_dt = datetime.fromisoformat(end_date_iso.replace("Z", "+00:00"))
@@ -312,6 +343,7 @@ async def get_messages_by_date_range(
                 "body": r.body,
                 "date": r.readable_date,
                 "direction": "received" if r.type == 1 else "sent",
+                "status": message_status(r.type),
                 "date_ms": r.date_ms,
             })
             
@@ -330,6 +362,7 @@ async def get_messages_by_date_range(
                 "body": r.body,
                 "date": r.readable_date,
                 "direction": "received" if r.msg_box == 1 else "sent",
+                "status": message_status(r.msg_box),
                 "date_ms": r.date_ms,
                 "attachments": attachments
             })
@@ -405,6 +438,7 @@ async def get_conversation_text(normalized_number: str, days: int = 30) -> str:
                 "date_ms": r.date_ms,
                 "readable_date": r.readable_date,
                 "is_me": r.type != 1,
+                "status": message_status(r.type),
                 "contact_name": r.contact_name or r.normalized_address
             })
         for r in mms_results:
@@ -413,6 +447,7 @@ async def get_conversation_text(normalized_number: str, days: int = 30) -> str:
                 "date_ms": r.date_ms,
                 "readable_date": r.readable_date,
                 "is_me": r.msg_box != 1,
+                "status": message_status(r.msg_box),
                 "contact_name": r.contact_name or r.normalized_address
             })
             
@@ -424,6 +459,8 @@ async def get_conversation_text(normalized_number: str, days: int = 30) -> str:
         lines = []
         for c in combined:
             speaker = "Me" if c["is_me"] else c["contact_name"]
+            if c["status"] not in ("Received", "Sent"):
+                speaker += f" ({c['status']})"
             body = c["body"] or "[Media/Empty]"
             lines.append(f"[{c['readable_date']}] {speaker}: {body}")
             

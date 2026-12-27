@@ -205,6 +205,7 @@ def test_starting_again_changes_nothing(old_database):
         (ONE_COPY_PER_MESSAGE, "CREATE INDEX ix_mms_parts"),
         (ONE_COPY_PER_MESSAGE, "ALTER TABLE users"),
         (ONE_COPY_PER_MESSAGE, "UPDATE users"),
+        (ONE_COPY_PER_MESSAGE, "CREATE TABLE login_sessions"),
     ],
 )
 def test_an_interrupted_upgrade_changes_nothing_and_can_start_again(database, version, last_statement):

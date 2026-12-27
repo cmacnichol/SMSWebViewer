@@ -98,7 +98,7 @@ def test_a_thread_opens_and_exports_whatever_its_name_is(admin, name):
     assert [call["duration"] for call in get_json(admin, _path("calls", name))] == [5]
 
     exported = checked(admin.get(_path("export/csv", name)))
-    _, row = csv.reader(io.StringIO(exported.content.decode("utf-8-sig"), newline=""))
+    _, row = csv.reader(io.StringIO(exported.text, newline=""), delimiter="\t")
     assert (row[1].removeprefix("'"), row[-1]) == (name, "Hello")
     (entry,) = get_json(admin, _path("export/json", name))
     assert (entry["phone"], entry["body"]) == (name, "Hello")
@@ -232,11 +232,11 @@ def test_a_named_sender_can_be_opened_searched_refreshed_and_exported(page, admi
     _expect_open(page, shown, "Hello")
     expect(page.locator("#chat-window .message-bubble")).to_have_class(re.compile("highlight-pulse"))
 
-    for kind in ("csv", "json"):
+    for kind, encoding in (("csv", "utf-16"), ("json", "utf-8")):
         with page.expect_download() as download:
             page.locator(f"#export-{kind}").click()
         assert download.value.suggested_filename.endswith(f".{kind}")
-        assert "Hello" in download.value.path().read_text(encoding="utf-8")
+        assert "Hello" in download.value.path().read_text(encoding=encoding)
     page.locator("#export-pdf").click()
     assert page.evaluate("pdf[pdf.length - 1]") == f"Messages_{shown}.pdf"
 

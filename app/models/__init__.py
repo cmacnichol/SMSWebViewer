@@ -7,5 +7,6 @@ from app.models.sms import SMS
 from app.models.config import AppConfig
 from app.models.user import User
 from app.models.api_token import ApiToken
+from app.models.login_session import LoginSession
 
-__all__ = ["Base", "SMS", "MMS", "MMSPart", "Call", "AppConfig", "User", "ApiToken"]
+__all__ = ["Base", "SMS", "MMS", "MMSPart", "Call", "AppConfig", "User", "ApiToken", "LoginSession"]
