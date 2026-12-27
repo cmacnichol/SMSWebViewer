@@ -86,8 +86,7 @@ def _change_messages(
         parts[part.mms_id].append(part)
 
     for row in connection.execute(sa.select(mms).where(mms.c.id.in_(ids))):
-        # With an empty text instead of "null", nothing is missing
-        if any(part.text == 'null' and not part.has_data for part in parts[row.id]):
+        if any(_lacks_content(part) for part in parts[row.id]):
             users.add(row.user_id)
         of_message = _first_message(parts[row.id])
         old, new = old_rule(of_message), new_rule(of_message)
@@ -112,6 +111,13 @@ def _change_messages(
         [{name: change[name] for name in ('message', 'new', 'key')} for change in changes],
     )
     return users
+
+
+def _lacks_content(part: sa.Row) -> bool:
+    """Whether the backup may have content for this part that isn't stored. A plain text can really be empty."""
+    if not part.content_type.startswith('text/') or part.has_data or part.text not in (None, '', 'null'):
+        return False
+    return part.text == 'null' or part.content_type.split(';')[0].strip() != 'text/plain'
 
 
 def _first_message(parts: list) -> list:
