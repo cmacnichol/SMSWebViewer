@@ -191,6 +191,34 @@ def test_messages_that_are_stored_as_one(admin, parts, others, expected):
         assert senders(admin) == [expected]
 
 
+@pytest.mark.parametrize("stored", ["never", "without senders", "with a sender"])
+@pytest.mark.parametrize(
+    ("first", "others", "expected"),
+    [(BEN, [BEN], BEN), (BEN, [ADA], None), (BEN, [None], None), (None, [ADA], None), (BEN, [ADA, BEN], None)],
+    ids=["same", "other", "then unknown", "unknown first", "first one again"],
+)
+def test_messages_that_are_stored_as_one_from_different_batches(
+    live_app, admin, monkeypatch, first, others, expected, stored
+):
+    """A backup that isn't sorted by date can have them far apart. The result is the same as if they were together."""
+    monkeypatch.setattr(pipeline, "BATCH_RECORDS", 5)
+    messages = [message("Yes", first)]
+    for number, sender in enumerate(others):
+        messages += [message(f"Later {number}", BEN, second=10 * number + n + 1) for n in range(6)]
+        messages.append(message("Yes", sender))
+    count = 1 + 6 * len(others)
+    if stored != "never":
+        upload(admin, message("Yes", BEN))  # as if an earlier import had been cut short
+    if stored == "without senders":
+        live_app.run(_forget_senders())
+
+    named = stored == "without senders" and expected is not None
+    assert upload(admin, *messages) == (count if stored == "never" else count - 1, int(named))
+    assert senders(admin) == [expected] + [BEN] * (count - 1)
+    assert upload(admin, *messages) == (0, 0)
+    assert senders(admin) == [expected] + [BEN] * (count - 1)
+
+
 def test_messages_without_a_text_from_different_seconds(admin):
     upload(admin, *(message(None, sender, second=n, parts=[picture()]) for n, sender in enumerate([BEN, ADA])))
     assert senders(admin) == [BEN, ADA]
