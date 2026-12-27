@@ -255,13 +255,16 @@ def test_the_next_sync_with_google_drive_adds_what_is_missing(web_app, google): 
     ("part", "again"),
     [
         (card(), True),
+        (a_part("text/x-vcard", CARD, text=""), True),
+        (a_part("text/calendar", EVENT, text=None), True),
         (a_part("text/plain"), True),
         (a_part("TEXT/X-VCARD", CARD), False),
         (text(""), False),
+        (a_part("text/plain; charset=utf-8", text=""), False),
         (text("Hello"), False),
         (picture(), False),
     ],
-    ids=["card", "null", "capitals", "empty", "text", "picture"],
+    ids=["card", "empty card", "event without text", "null", "capitals", "empty", "empty with charset", "text", "picture"],
 )
 def test_who_imports_the_drive_backup_again(database, part, again):  # noqa: F811
     _fill(database, ("ada", make_backup((0, [part]))), ("ben", make_backup((1, [text("Hi")]))), version=BEFORE)
