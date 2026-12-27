@@ -7,13 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.0.0] - 2026-12-26
 
-This version changes the database, and some installs need new settings before it starts. Read the upgrade steps first.
+This version turns login on by default and changes the database. Most installs need a new setting before it starts, so read the upgrade steps first.
 
 ### Upgrading from 1.x
 
-1. **Create a signing key if login is on** (`AUTH_MODE` is `BASIC` or `OIDC`). The app no longer starts if `SECRET_KEY` is missing, shorter than 32 characters, or an example that was published with this project. Create a key with `openssl rand -hex 32`. A new key logs everyone out once. API tokens keep working.
+1. **Decide whether people have to log in.** Earlier versions let everyone in unless you set `AUTH_MODE`. Now login is on unless you turn it off.
+   - **With login (recommended):** Set `AUTH_MODE=BASIC`, and give the web app a private `SECRET_KEY`, which signs logins. Create one with `openssl rand -hex 32`. The app doesn't start if the key is missing, shorter than 32 characters, or an example that was published with this project. A new key logs everyone out once.
+   - **Without login:** Set `AUTH_MODE=NONE`. Choose this only if you alone use the app, on the computer it runs on, and publish its port as `127.0.0.1:8000:8000`. The app now answers only at `localhost`, `127.0.0.1` and `[::1]`. To use another name or address, add it to `TRUSTED_HOSTS`. The [README](README.md#running-without-login) explains the risks.
 2. **Stop the web app and the worker, then back up the database.** With SQLite, copy the whole `data` folder. With PostgreSQL, use `pg_dump`. Earlier versions can't open an upgraded database, so you need this backup if you want to go back.
 3. **Update your Compose file** if you wrote your own. The [README](README.md#docker-compose) has a complete example.
+   - Pass `AUTH_MODE` and `SECRET_KEY`, or `AUTH_MODE` and `TRUSTED_HOSTS`, on to the web app.
    - Use the image `ghcr.io/cmacnichol/smswebviewer`. The README of earlier versions had a wrong name.
    - Add the `worker` service if it is missing. Without it, scheduled syncs don't run.
    - Give the web app and the worker the same `DEFAULT_COUNTRY_CODE`. If they differ, messages can be stored twice.
@@ -21,24 +24,37 @@ This version changes the database, and some installs need new settings before it
    - If you send notifications to a service on your own network, such as ntfy or Gotify, set `ALLOW_PRIVATE_NOTIFICATION_ADDRESSES=true` for both. This includes Tailscale addresses.
 4. **Check your secrets if you use Docker Swarm.** The app now reads them, and a secret wins over an environment variable. It therefore uses the database in your `database_url` secret, which earlier versions ignored.
 5. **Start the new version** and open its start address, such as `http://localhost:8000`. If the top of the page still says v1.3.4, reload it.
+6. **If login is on and the password of `admin` is still `admin`, log in straight away.** The app asks for a new password, and until you choose one, anyone who can reach the app could do so first. This user's API tokens don't work until then. Afterwards, check the lists of users and API tokens, and remove any you don't recognize.
 
 The image tag `latest` now stands for this version. The tags `1` and `1.3` stay at 1.3.4.
 
 What you may notice afterwards:
 
+- **Scripts that use an API token** get error 403 if they do more than read messages or start a sync. To upload backups or manage the app, they have to [log in with a password](README.md#api-tokens) instead. Existing tokens otherwise work as before, and those without an expiry date still have none.
 - **Alerts may start arriving** for notification addresses you saved earlier, because earlier versions couldn't send any. Alerts for failed syncs are on by default.
 - **Outside the US**, the next scheduled sync may add some messages a second time. Earlier versions stored numbers from scheduled syncs under US rules.
 - **With several users**, the next Google Drive sync downloads the backup again, to add messages that were skipped because another user already had them. Each user's copy takes its own space, and AI tokens that cover all users count every copy.
+
+### Known problems
+
+These are not new in this version:
+
+- **OIDC login** (`AUTH_MODE=OIDC`) doesn't work ([#38](https://github.com/cmacnichol/SMSWebViewer/issues/38)). Use `BASIC`.
+- **AI assistants that start the MCP server with `docker exec`** get an error from every tool ([#37](https://github.com/cmacnichol/SMSWebViewer/issues/37)). Connect them over the network (SSE) with an API token instead.
 
 ### Added
 
 - **Import progress:** The page shows how far an upload or sync is. If a restart or update cuts one short, the page says so, and you can safely repeat it.
 - **Docker secrets:** Private settings can come from Docker secrets, as `docker-stack.yml` always intended.
-- **Settings:** `MAX_UPLOAD_GB` sets the largest upload (default 4). `LOG_LEVEL` now covers both the web app and the worker, and they don't start if its value is invalid. The Compose files also pass on `TZ`, the time zone for sync schedules.
+- **API tokens** can expire. A new one lasts 90 days unless you choose another lifetime, and the list shows when each expires.
+- **Settings:** `ADMIN_PASSWORD` sets the first password of a new install, and `TRUSTED_HOSTS` the addresses of an install without login. `MAX_UPLOAD_GB` sets the largest upload (default 4). `LOG_LEVEL` now covers both the web app and the worker, and they don't start if its value is invalid. The Compose files also pass on `TZ`, the time zone for sync schedules.
 - **Accessibility:** Contacts and search results can be opened with the keyboard, and buttons and fields have labels for screen readers.
 
 ### Changed
 
+- **Login is on by default.** A new install shows a random first password once, in the log of the web app. You choose your own when you first log in.
+- **API tokens** can only read messages, calls and statistics, export conversations, and start a sync, even if they belong to an admin.
+- **The pages about the API** (`/docs`, `/redoc` and `/openapi.json`) need a login.
 - **Several users can import the same backup.** Each gets a complete copy. Before, a message that one user had was skipped for everyone else.
 - **Large imports** no longer slow the app down, and memory use no longer grows with the size of the backup. Each user has one import at a time.
 - **Damaged backups:** Messages before the damaged part are now kept, and the page says how many were added.
@@ -66,6 +82,8 @@ What you may notice afterwards:
 ### Security
 
 - **Logins** are signed only with a key that is private to your install.
+- **Default passwords** are gone. An account that still has the old one can only choose a new password.
+- **Without login**, the app answers only at addresses you trust, and refuses requests from other websites.
 - **Text** from backups, accounts and servers is always shown exactly as written.
 - **Attachments** never open as a page in the app.
 - **API tokens** follow the same rules for AI assistants (MCP) and the web API. Expired tokens are refused, and revoking a token also ends its open connections within about 5 seconds.
