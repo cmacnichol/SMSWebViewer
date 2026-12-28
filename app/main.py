@@ -69,7 +69,7 @@ class App(FastAPI):
 app = App(
     title="SMS Web Viewer",
     description="SMS Backup & Restore viewer with Google Drive integration",
-    version="2.0.0",
+    version="2.0.0-rc.1",
     lifespan=lifespan,
     openapi_url=None,  # FastAPI's own pages about the API don't ask for a login. See below for ours
 )

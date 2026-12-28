@@ -57,3 +57,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         with:
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }} # such as v2.0.0-rc.1, so that it isn't shown as the latest release
