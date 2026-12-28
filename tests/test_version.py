@@ -13,9 +13,9 @@ def _version_in(file, pattern):
 
 
 def test_the_page_the_api_and_the_changelog_name_the_same_version():
-    newest = _version_in("CHANGELOG.md", r"^## \[(\d+\.\d+\.\d+)\]")
+    newest = _version_in("CHANGELOG.md", r"^## \[(\d+\.\d+\.\d+(?:-rc\.\d+)?)\]")
 
-    assert _version_in("app/static/index.html", r">v(\d+\.\d+\.\d+)</span") == newest
+    assert _version_in("app/static/index.html", r">v(\d+\.\d+\.\d+(?:-rc\.\d+)?)</span") == newest
     assert app.version == newest
 
 

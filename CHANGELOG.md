@@ -5,7 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.0.0] - 2026-12-27
+## [2.0.0-rc.1] - 2026-12-28
+
+This is a release candidate, for trying out version 2.0.0 before it is final. To get it, use the image tag `2.0.0-rc.1` for both the web app and the worker. The tags `latest`, `1` and `1.3` stay at 1.3.4.
 
 This version turns login on by default and changes the database. Most installs need a new setting before it starts, so read the upgrade steps first.
 
@@ -18,7 +20,7 @@ This version turns login on by default and changes the database. Most installs n
 3. **Update your Compose file** if you wrote your own. The [README](README.md#docker-compose) has a complete example.
    - Pass `AUTH_MODE` and `SECRET_KEY` on to the web app, and also `TRUSTED_HOSTS` if you turn login off.
    - Pass the same `SECRET_KEY` on to the worker. Scheduled syncs don't work without it.
-   - Use the image `ghcr.io/cmacnichol/smswebviewer`. The README of earlier versions had a wrong name.
+   - Use the image `ghcr.io/cmacnichol/smswebviewer:2.0.0-rc.1` for the web app and the worker. The example in the README ends in `latest`, which is still 1.3.4, and the README of earlier versions had a wrong name.
    - Add the `worker` service if it is missing. Without it, scheduled syncs don't run.
    - Give the web app and the worker the same `DEFAULT_COUNTRY_CODE`. If they differ, messages can be stored twice.
    - Set `start_period: 10m` in both health checks, so that Docker allows for a slow database upgrade.
@@ -27,8 +29,6 @@ This version turns login on by default and changes the database. Most installs n
 4. **Check your secrets if you use Docker Swarm.** The app now reads them, and a secret wins over an environment variable. It therefore uses the database in your `database_url` secret, which earlier versions ignored.
 5. **Start the new version** and open its start address, such as `http://localhost:8000`. If the top of the page still says v1.3.4, reload it.
 6. **If login is on and the password of `admin` is still `admin`, log in straight away.** The app asks for a new password, and until you choose one, anyone who can reach the app could do so first. This user's API tokens don't work until then. Afterwards, check the lists of users and API tokens, and remove any you don't recognize.
-
-The image tag `latest` now stands for this version. The tags `1` and `1.3` stay at 1.3.4.
 
 If you already used login, everyone has to log in once more after the upgrade.
 
